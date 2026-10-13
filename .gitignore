@@ -1,0 +1,5 @@
+# 白名单模式：默认忽略所有，只跟踪明确列出的文件
+/*
+!/.gitignore
+!/settings.json
+!/statusline-command.sh

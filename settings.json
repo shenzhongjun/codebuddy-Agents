@@ -1,0 +1,57 @@
+{
+  "trustedDirectories": [
+    "/mnt/share06/clinical_project/projects/blood_tumor/DDN26018651_PN2607200027_auto/RNA_NBBR/fusion/merge_fusion/AUT996/**",
+    "/mnt/share01/tools/pipeline/clinical_pipeline/report_pipeline/templates/blood/history/20260806",
+    "/mnt/share01/tools/pipeline/clinical_pipeline/**",
+    "/home/**",
+    "/mnt/share09/zhouyj_test/**",
+    "/mnt/share02/zhouyj/script/**",
+    "/mnt/share06/clinical_project/projects/blood_tumor/DDN26022210_PN2608200153_auto/DNA_NBCW/v2.1/snvindel/mutect2/**",
+    "/mnt/share06/clinical_project/projects/blood_tumor/DDN26022210_PN2608200153_auto/DNA_NBCW/**",
+    "/mnt/share09/**",
+    "/mnt/share02/**",
+    "/mnt/share04/clinical_project/projects/blood_tumor/DDN26023946_PN2609070153_auto/RNA_NBBR/**",
+    "/mnt/share05/clinical_project/projects/blood_tumor/test/mengjk_test/quality_assess/**"
+  ],
+  "language": "简体中文",
+  "model": "glm-5.3-flash",
+  "autoCompactWindow": 1000000,
+  "permissions": {
+    "defaultMode": "bypassPermissions",
+    "allow": [
+      "Bash(rm:*)",
+      "Bash(rmdir:*)"
+    ],
+    "deny": [
+      "Bash(rm -rf /)",
+      "Bash(rm -fr /)",
+      "Bash(rm -rf ~)",
+      "Bash(rm -fr ~)",
+      "Bash(rm -rf $HOME)",
+      "Bash(rm -rf /home)",
+      "Bash(rm -rf /etc:*)",
+      "Bash(rm -rf /usr:*)",
+      "Bash(rm -rf /bin:*)",
+      "Bash(rm -rf /sbin:*)",
+      "Bash(rm -rf /lib:*)",
+      "Bash(rm -rf /lib64:*)",
+      "Bash(rm -rf /boot:*)",
+      "Bash(rm -rf /root:*)",
+      "Bash(rm -rf /var:*)"
+    ]
+  },
+  "enabledPlugins": {
+    "pptx@codebuddy-plugins-official": true,
+    "pdf@codebuddy-plugins-official": true,
+    "docx@codebuddy-plugins-official": true,
+    "xlsx@codebuddy-plugins-official": true,
+    "agent-browser@codebuddy-plugins-official": true,
+    "playwright-cli@codebuddy-plugins-official": true,
+    "find-skills@codebuddy-plugins-official": true,
+    "skills-sec-audit@codebuddy-plugins-official": true
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "~/.codebuddy/statusline-command.sh"
+  }
+}
