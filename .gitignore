@@ -3,3 +3,4 @@
 !/.gitignore
 !/settings.json
 !/statusline-command.sh
+!/sync.sh
