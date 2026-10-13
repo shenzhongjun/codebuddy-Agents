@@ -14,18 +14,26 @@ commit_local() {
     fi
 }
 
+has_remote() {
+    git remote | grep -q .
+}
+
 case "${1:-sync}" in
     pull)
-        git pull --rebase --autostash
+        has_remote && git pull --rebase --autostash || echo "未配置远程仓库，跳过拉取"
         ;;
     push)
         commit_local
-        git push
+        has_remote && git push || echo "未配置远程仓库，仅本地提交"
         ;;
     sync)
         commit_local
-        git pull --rebase --autostash
-        git push
+        if has_remote; then
+            git pull --rebase --autostash
+            git push
+        else
+            echo "未配置远程仓库，仅本地提交"
+        fi
         ;;
     *)
         echo "用法: $0 [sync|pull|push]" >&2
