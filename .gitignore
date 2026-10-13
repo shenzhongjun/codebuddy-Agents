@@ -1,0 +1,13 @@
+# 默认忽略 ~/.codebuddy 下所有内容，只同步下面的白名单（个人配置）
+/*
+
+# 白名单：跨机器同步的个人配置
+!/.gitignore
+!/settings.json
+!/mcp.json
+!/statusline-command.sh
+!/agents/
+!/skills/
+
+# 不同步：会话记录、缓存、日志、凭据等机器相关内容
+# projects/ traces/ logs/ history.jsonl user-state.json plugins/ ...

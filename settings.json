@@ -1,0 +1,26 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/home/zhouyj/.codebuddy/statusline-command.sh"
+  },
+  "model": "glm-5.3-flash",
+  "showTokensCounter": true,
+  "permissions": {
+    "defaultMode": "bypassPermissions"
+  },
+  "trustedDirectories": [
+    "/home/**",
+    "/mnt/hdd1/work/methylation/BMSW20260107LHY2005-935K-1103例-年龄时钟-20260306/**",
+    "/mnt/ssd2/work/**"
+  ],
+  "enabledPlugins": {
+    "skills-sec-audit@codebuddy-plugins-official": true,
+    "find-skills@codebuddy-plugins-official": true,
+    "pptx@codebuddy-plugins-official": true,
+    "pdf@codebuddy-plugins-official": true,
+    "docx@codebuddy-plugins-official": true,
+    "xlsx@codebuddy-plugins-official": true,
+    "agent-browser@codebuddy-plugins-official": false,
+    "playwright-cli@codebuddy-plugins-official": true
+  }
+}
