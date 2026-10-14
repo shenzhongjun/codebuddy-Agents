@@ -11,10 +11,13 @@
     "/mnt/share09/**",
     "/mnt/share02/**",
     "/mnt/share04/clinical_project/projects/blood_tumor/DDN26023946_PN2609070153_auto/RNA_NBBR/**",
-    "/mnt/share05/clinical_project/projects/blood_tumor/test/mengjk_test/quality_assess/**"
+    "/mnt/share05/clinical_project/projects/blood_tumor/test/mengjk_test/quality_assess/**",
+    "/mnt/hdd1/work/methylation/BMSW20260107LHY2005-935K-1103例-年龄时钟-20260306/**",
+    "/mnt/ssd2/work/**"
   ],
   "language": "简体中文",
   "model": "glm-5.3-flash",
+  "showTokensCounter": true,
   "autoCompactWindow": 1000000,
   "permissions": {
     "defaultMode": "bypassPermissions",

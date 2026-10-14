@@ -1,83 +1,91 @@
 #!/usr/bin/env bash
-# CodeBuddy statusline: 当前目录 | ctx 已用% (剩余%)
+# CodeBuddy statusline: /path | 会话主题 | ctx 已用% (剩余 %) | 模型
+# 主题回退链: ai-title → 周期总结(优先中文) → 首条用户消息
 input=$(cat)
 
 python3 - "$input" <<'PYEOF'
 import json
 import os
+import re
 import sys
 
-RESET = "\033[0m"
-BLUE = "\033[01;34m"
-GREEN = "\033[01;32m"
-YELLOW = "\033[01;33m"
-RED = "\033[01;31m"
-
-def color_for(pct):
-    if pct < 70:
-        return GREEN
-    elif pct < 90:
-        return YELLOW
-    return RED
-
-try:
-    data = json.loads(sys.argv[1]) if len(sys.argv) > 1 else json.load(sys.stdin)
-except Exception:
-    print(f"| ctx --")
-    sys.exit(0)
-
-if not isinstance(data, dict):
-    print(f"| ctx --")
-    sys.exit(0)
-
-cwd = data.get("workspace", {}).get("current_dir") if isinstance(data.get("workspace"), dict) else None
-cw = data.get("context_window")
-
-if not isinstance(cw, dict) or cw.get("used_percentage") is None or cw.get("remaining_percentage") is None:
-    ctx_part = "ctx --"
-else:
+def main():
     try:
-        used = float(cw["used_percentage"])
-        remaining = float(cw["remaining_percentage"])
-    except (TypeError, ValueError):
-        ctx_part = "ctx --"
-    else:
-        c = color_for(used)
-        ctx_part = f"{c}ctx {used:g}% (剩余 {remaining:g}%){RESET}"
-
-path_part = f"{BLUE}{cwd}{RESET}" if cwd else ""
-
-def get_topic(data):
-    # 优先用 transcript_path，否则用 session_id + cwd 推导会话记录路径
-    path = data.get("transcript_path")
-    if not path:
-        sid = data.get("session_id")
-        c = data.get("cwd") or (data.get("workspace") or {}).get("current_dir") or ""
-        if not sid or not c:
-            return None
-        path = os.path.join(os.path.expanduser("~/.codebuddy/projects"),
-                            c.strip("/").replace("/", "-"), sid + ".jsonl")
-    try:
-        title = None
-        with open(path, "r", errors="replace") as f:
-            for line in f:
-                if '"ai-title"' not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except Exception:
-                    continue
-                if d.get("type") == "ai-title" and d.get("aiTitle"):
-                    title = d["aiTitle"]  # 取最后一条（可能被更新过）
-        return title
+        data = json.loads(sys.argv[1]) if len(sys.argv) > 1 else json.load(sys.stdin)
     except Exception:
-        return None
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
 
-topic_part = get_topic(data) or "--"
+    ws = data.get("workspace") or {}
+    cwd = ws.get("current_dir", "") if isinstance(ws, dict) else ""
+    model = data.get("model")
+    if isinstance(model, dict):
+        model = model.get("display_name") or model.get("id")
+    model = model or ""
+    cw = data.get("context_window") or {}
+    if not isinstance(cw, dict):
+        cw = {}
+    used, rem = cw.get("used_percentage"), cw.get("remaining_percentage")
 
-model = data.get("model")
-if isinstance(model, dict):
-    model = model.get("display_name") or model.get("id")
-model_part = model if model else "--"
-print(f"{path_part} | {topic_part} | {ctx_part} | {model_part}")
+    title = ""
+    periodic_any = ""
+    fallback = ""
+    tp = data.get("transcript_path")
+    if not tp:
+        sid = data.get("session_id")
+        c = data.get("cwd") or cwd
+        if sid and c:
+            tp = os.path.join(os.path.expanduser("~/.codebuddy/projects"),
+                              c.strip("/").replace("/", "-"), sid + ".jsonl")
+    if tp:
+        try:
+            with open(tp, encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    try:
+                        e = json.loads(ln)
+                    except Exception:
+                        continue
+                    t = e.get("type")
+                    if t == "ai-title" and e.get("aiTitle"):
+                        title = e["aiTitle"]  # 取最后一条（可能被更新过）
+                    elif t == "summary":
+                        s = (e.get("summary") or "").strip()
+                        if not s:
+                            continue
+                        src = (e.get("providerData") or {}).get("source", "")
+                        if src == "periodic":
+                            periodic_any = s
+                            if re.search(r"[\u4e00-\u9fff]", s):
+                                fallback = s
+                        elif src == "initial-user-message" and not fallback:
+                            fallback = s
+        except OSError:
+            pass
+    title = title or fallback or periodic_any
+    if len(title) > 40:
+        title = title[:40] + "…"
+
+    BLUE = "\033[01;34m"
+    WHITE = "\033[01;37m"
+    GREEN = "\033[01;32m"
+    YELLOW = "\033[01;33m"
+    RED = "\033[01;31m"
+    CYAN = "\033[01;36m"
+    NC = "\033[00m"
+
+    line = f"{BLUE}{cwd}{NC}"
+    if title:
+        line += f" {WHITE}| {title}{NC}"
+    try:
+        u, r = float(used), float(rem)
+        c = RED if u >= 90 else (YELLOW if u >= 70 else GREEN)
+        line += f" {c}| ctx {u:.2f}% (剩余 {r:.2f}%){NC}"
+    except (TypeError, ValueError):
+        line += f" {YELLOW}| ctx --{NC}"
+    if model:
+        line += f" {CYAN}| {model}{NC}"
+    print(line)
+
+main()
 PYEOF

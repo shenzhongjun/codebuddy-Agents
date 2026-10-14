@@ -4,3 +4,6 @@
 !/settings.json
 !/statusline-command.sh
 !/sync.sh
+!/agents/
+!/skills/
+!/mcp.json
