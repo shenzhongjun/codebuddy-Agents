@@ -5,7 +5,8 @@ type: reference
 ---
 
 - 用户家里这台 Linux 服务器上的 `~/.codebuddy` 已初始化为 git 仓库，远程为 `git@github.com:shenzhongjun/codebuddy-config.git`（私有，branch: master）
-- 同步采用白名单 `.gitignore`（默认忽略全部，仅纳入 settings.json、mcp.json、statusline-command.sh、agents/、skills/）；会话记录、traces、凭据等机器相关内容不同步
+- 同步采用白名单 `.gitignore`（默认忽略全部，仅纳入 settings.json、mcp.json、statusline-command.sh、agents/、skills/、sync.sh，以及 projects/home-zhouyj/memory/ 记忆目录）；会话记录、traces、凭据等机器相关内容不同步
+- 双机日常同步用 `~/.codebuddy/sync.sh`（自动 commit + pull --rebase + push），由公司机器贡献；本仓库 git 身份已配置为 zhouyj <zhouyj@example.com>（repo-local）
 - 用户 GitHub 账号：shenzhongjun（SSH key 已配好）；家里和公司电脑不在同一网络，GitHub 是中转
 - 公司电脑也装了 Linux 版 CodeBuddy，需要从该仓库 pull 配置；`projects/` 下的 memory 目录因项目路径绑定未纳入同步
 - 用户希望两台机器的 CodeBuddy 配置尽可能保持一致；修改 ~/.codebuddy 下的同步范围内文件后应提交并推送
