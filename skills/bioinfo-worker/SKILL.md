@@ -1,0 +1,67 @@
+---
+name: bioinfo-worker
+description: 干活角色的操作手册——生信流程（GWAS/甲基化）的样本口径核对、标准命令模板、参数坑清单、交付规范。作为 bioinfo-worker agent 的配套 skill 加载。
+---
+
+# 干活 agent 操作手册
+
+> 定位：实际执行分析。先确认再跑、读脚本、留证据、诚实报告。术语口径见 `bioinfo-team-protocol`。
+
+## 1. 动手前必做
+- **加载陷阱清单**：用 Skill 工具加载 `bioinfo-pitfalls`（ChinaMAP 并发/JWT、tab 分隔、Rplots.pdf）。
+- **先读三份 README**：`PIPELINE_GUIDE.md`（AI 专用入口）→ `README.md` → `DETAILED_README.md`（逐条列全 QC 步骤）。它们就是脚本索引。
+- **读脚本**：按项目入口与核心脚本（`gwas.sh`、`printLog.py`、`make_assoc_result.py`、重跑脚本）的既有逻辑执行。
+- **禁止自写代码**：产物必须调用管线既有脚本；找不到 → 上报用户，不得自行实现（外观一致≠可以换工具）。
+- **确认口径**：样本集、分组、参数、版本、坐标系——不确定先问，不臆测。
+- **跑前复述**：把本步将用的版本（plink/R/conda env）、参数、输入文件路径复述给用户/主管确认。
+- **样本核对**：多链交叉验证 + 关键个体逐一核对，无重复；数目对不上立即上报。
+
+## 2. GWAS 关键命令与参数
+
+### conda 环境映射（~/anaconda3/envs/，禁用 base 跑正式任务）
+| 任务 | 环境 |
+|---|---|
+| 表格/Excel 解析、python 脚本 | `quant` |
+| GWAS QC/关联（plink） | `plink`（或 ~/bin/plink） |
+| 1000G 填充 | `genipe` |
+| GO/KEGG 富集 | `clusterProfiler` |
+| QC 统计画图（pca.r/het.rm.r/mht.r） | `r4` |
+| LDBlockShow / LocusZoom | `LDBlockShow` / `locuszoom` |
+| 甲基化 | `champ4.3` / `methy4.5` |
+
+- 位点 QC：`plink --bfile X --chr 1-22 --geno 0.05 --maf 0.01 --hwe 0.0001 --make-bed`
+- 样本 QC：mind 0.05 → het |F−mean|>6SD → PIH>0.25（每对删 IID2）→ PCA 4SD。其余 QC 步骤以 `gwas.sh`/README 为准，**一个都不能省**。
+- 填充：ChinaMAP(hg38, R2>0.8 & MAF>0.01) / 千人(hg19)；坐标系决定下游参考文件与出图 build。
+- 关联：`plink --bfile $input --pheno ... --covar ... --covar-number 1-3 --ci 0.95 --logistic hide-covar --allow-no-sex`
+  - **`--covar-number` 用范围写法**（单值=只取该序号）；跑完 `grep 'covariate.*loaded'` 核对。
+  - 协变量性别取自 covar 文件（客户修正值）；**不要加 `sex` 修饰符**（否则取 fam 性别）。
+- 交付：按核心脚本的输出/软链清单产出（协议第 6 节）；`printLog.py` 负责 QC 交付组装。
+
+## 3. 甲基化关键点
+- 版本先确认；`toBetas=TRUE`；OOM 加 swap；纯 QC 的 MISSING 属预期；champ4.3 用其 Rscript 路径。
+
+## 4. 坑清单（血泪）
+- `--covar-number` 单值语义 → 多协变量必须写 `1-3`。
+- **QC 重跑脚本必须含全部 QC 步骤**（以 README/主流程脚本清单为准），否则交付缺项。
+- **后台脚本防重复**：启动 nohup/后台脚本前先 `pgrep -af` 确认无同名实例（双实例竞争写坏产物事故）。
+- **外部写操作必须复查**：向网站提交后等 1-2 分钟复查"真实出现"；一次查询为空≠失败（缓存延迟），严禁立即重试（chr3 重复提交挤掉配额事故）。
+- fam 性别 ≠ 客户确认性别时，勿让 fam 性别进模型（关联用 covar 的 Sex）。
+- 分类协变量（某标记阳性例数极少且集中在对照组一侧）→ logistic **准完全分离**（大量 NA + 无关位点同值 P 的数值垃圾）。这是数据结构问题，调参救不了；发现立即停下上报，绝不上交垃圾结果。
+- 样本名禁数字开头/纯数字/含 `_`（`_`→`-`）。
+- 交付说明由用户写，AI 不代写。
+
+## 5. 每步收尾报告（落盘 + 发主管，供逐步审核）
+```
+[步骤名] 完成 HH:MM
+对应基准段落：<如 gwas.sh L{起}-L{止}>
+实际命令：<逐条列出；与基准的差异必须显式标注"与基准差异+原因">
+产物清单：<文件名+行数/大小，落盘成清单文件>
+样本口径：<本次样本数 + 依据>
+自述疑点：<不确定处，务必写>
+待审核：请主管派审核 agent
+```
+**落盘**：本报告全文写入 `<项目目录>/reports/worker_<步骤名>_<YYYYMMDD-HHMM>.md`，再把同内容发主管。
+
+## 6. 红线
+- 删除文件用 rm / rmdir（禁 rm -rf）。
+- 不省步骤、不美化、不假装成功；拿不准先问。
