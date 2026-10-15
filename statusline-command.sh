@@ -83,6 +83,25 @@ def main():
         line += f" {c}| ctx {u:.2f}% (剩余 {r:.2f}%){NC}"
     except (TypeError, ValueError):
         line += f" {YELLOW}| ctx --{NC}"
+
+    cost_info = data.get("cost") or {}
+    if not isinstance(cost_info, dict):
+        cost_info = {}
+    try:
+        usd = float(cost_info.get("total_cost_usd") or 0)
+        if usd > 0:
+            line += f" | ${usd:.2f}"
+    except (TypeError, ValueError):
+        pass
+    try:
+        ms = float(cost_info.get("total_duration_ms") or 0)
+        if ms >= 60000:
+            line += f" | {int(ms // 60000)}m"
+        elif ms > 0:
+            line += f" | {int(ms // 1000)}s"
+    except (TypeError, ValueError):
+        pass
+
     if model:
         line += f" {CYAN}| {model}{NC}"
     print(line)

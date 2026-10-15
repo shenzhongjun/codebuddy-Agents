@@ -1,20 +1,12 @@
 {
   "trustedDirectories": [
-    "/mnt/share06/clinical_project/projects/blood_tumor/DDN26018651_PN2607200027_auto/RNA_NBBR/fusion/merge_fusion/AUT996/**",
-    "/mnt/share01/tools/pipeline/clinical_pipeline/report_pipeline/templates/blood/history/20260806",
+    "/mnt/share*/clinical_project/projects/**",
     "/mnt/share01/tools/pipeline/clinical_pipeline/**",
     "/home/**",
-    "/mnt/share09/zhouyj_test/**",
-    "/mnt/share02/zhouyj/script/**",
-    "/mnt/share06/clinical_project/projects/blood_tumor/DDN26022210_PN2608200153_auto/DNA_NBCW/v2.1/snvindel/mutect2/**",
-    "/mnt/share06/clinical_project/projects/blood_tumor/DDN26022210_PN2608200153_auto/DNA_NBCW/**",
     "/mnt/share09/**",
     "/mnt/share02/**",
-    "/mnt/share04/clinical_project/projects/blood_tumor/DDN26023946_PN2609070153_auto/RNA_NBBR/**",
-    "/mnt/share05/clinical_project/projects/blood_tumor/test/mengjk_test/quality_assess/**",
-    "/mnt/hdd1/work/methylation/BMSW20260107LHY2005-935K-1103例-年龄时钟-20260306/**",
-    "/mnt/ssd2/work/**",
-    "/mnt/share04/clinical_project/projects/blood_tumor/DDN26025084_PN2609200024_auto/DNA_NBCW_NBAP/**"
+    "/mnt/hdd1/work/**",
+    "/mnt/ssd2/work/**"
   ],
   "language": "简体中文",
   "model": "glm-5.3-flash",
