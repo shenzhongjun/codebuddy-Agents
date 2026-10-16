@@ -83,7 +83,6 @@ def main():
         line += f" {c}| ctx {u:.2f}% (剩余 {r:.2f}%){NC}"
     except (TypeError, ValueError):
         line += f" {YELLOW}| ctx --{NC}"
-
     if model:
         line += f" {CYAN}| {model}{NC}"
     print(line)
