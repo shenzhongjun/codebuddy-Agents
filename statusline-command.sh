@@ -84,16 +84,6 @@ def main():
     except (TypeError, ValueError):
         line += f" {YELLOW}| ctx --{NC}"
 
-    cost_info = data.get("cost") or {}
-    if not isinstance(cost_info, dict):
-        cost_info = {}
-    try:
-        usd = float(cost_info.get("total_cost_usd") or 0)
-        if usd > 0:
-            line += f" | ${usd:.2f}"
-    except (TypeError, ValueError):
-        pass
-
     if model:
         line += f" {CYAN}| {model}{NC}"
     print(line)
