@@ -93,14 +93,6 @@ def main():
             line += f" | ${usd:.2f}"
     except (TypeError, ValueError):
         pass
-    try:
-        ms = float(cost_info.get("total_duration_ms") or 0)
-        if ms >= 60000:
-            line += f" | {int(ms // 60000)}m"
-        elif ms > 0:
-            line += f" | {int(ms // 1000)}s"
-    except (TypeError, ValueError):
-        pass
 
     if model:
         line += f" {CYAN}| {model}{NC}"
