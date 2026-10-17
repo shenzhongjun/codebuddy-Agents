@@ -9,5 +9,5 @@ type: reference
 - 双机日常同步用 `~/.codebuddy/sync.sh`（自动 commit + pull --rebase + push），由公司机器贡献；完整机制/踩坑/红线见仓库内 `~/.codebuddy/SYNC.md` 交接文档（已纳入同步）；本仓库 git 身份已配置为 zhouyj <zhouyj@example.com>（repo-local）
 - 用户 GitHub 账号：shenzhongjun（SSH key 已配好）；家里和公司电脑不在同一网络，GitHub 是中转
 - 两台机器均装 Linux 版 CodeBuddy，配置与 projects/home-zhouyj/memory/ 记忆目录都已纳入同步；两边修改后应及时 commit + push，减少 MEMORY.md 冲突窗口
-- 用户希望两台机器的 CodeBuddy 配置尽可能保持一致；修改 ~/.codebuddy 下的同步范围内文件后应提交并推送（git/同步/全局配置操作均由 CodeBuddy 代劳，见 feedback_git_handling.md）
+- 用户希望两台机器的 CodeBuddy 配置尽可能保持一致；修改 ~/.codebuddy 下的同步范围内文件后应提交并推送（git/同步/全局配置操作均由 CodeBuddy 代劳，规矩见全局记忆 CODEBUDDY.md 的「git 与配置同步」节）
 - 权限三层配置（bypassPermissions / CODEBUDDY_IS_SANDBOX=1 / deny 绊网）及新机部署步骤已写入 ~/.codebuddy/SYNC.md 第五节，公司电脑同步后需手动补 ~/.bashrc 的环境变量

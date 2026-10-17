@@ -29,7 +29,6 @@
 
 ## 权限与危险操作
 - 长期 bypassPermissions + CODEBUDDY_IS_SANDBOX=1 full pass，目标零弹窗；不要建议"重新开启确认"或推销 allow 白名单。
-- 权限配置仅会话启动时读取；"命令跑通"≠"没弹窗"，判断弹窗唯一信源是问用户。
 - 批量删除/覆盖（rm 通配、find -delete、rsync --delete 等）前必须先 dry-run 列出将影响的内容，确认数量与路径符合预期再执行；异常即停。
 - 绝不修改/删除项目目录（/mnt/ssd2/work、/mnt/hdd1/work、~/work 等）之外的路径；系统路径只读。
 
