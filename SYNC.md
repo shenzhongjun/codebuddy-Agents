@@ -18,6 +18,7 @@
 | `mcp.json` | MCP 服务器配置 |
 | `statusline-command.sh` | 状态栏脚本（python3 解析 JSON，显示 路径/会话主题/ctx%/模型） |
 | `sync.sh` | 双机同步便捷脚本（自动 commit + pull --rebase + push） |
+| `SYNC.md` | 本交接文档 |
 | `agents/`、`skills/` | 自定义子代理与技能（生信团队协议相关） |
 | `projects/home-zhouyj/memory/` | `/home/zhouyj` 项目的记忆目录（两机该路径一致） |
 
