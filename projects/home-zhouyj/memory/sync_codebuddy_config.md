@@ -10,3 +10,5 @@ type: reference
 - 用户 GitHub 账号：shenzhongjun（SSH key 已配好）；家里和公司电脑不在同一网络，GitHub 是中转
 - 两台机器均装 Linux 版 CodeBuddy，配置与 projects/home-zhouyj/memory/ 记忆目录都已纳入同步；两边修改后应及时 commit + push，减少 MEMORY.md 冲突窗口
 - 用户希望两台机器的 CodeBuddy 配置尽可能保持一致；修改 ~/.codebuddy 下的同步范围内文件后应提交并推送
+- **全局配置与同步操作全部由 CodeBuddy 代劳**（用户 2026-10-17 明确委托）：改配置、改文档、commit、push、rebase 处理分歧都直接做，完成后汇报结果即可；仅语义冲突等重大分歧才先问
+- 权限三层配置（bypassPermissions / CODEBUDDY_IS_SANDBOX=1 / deny 绊网）及新机部署步骤已写入 ~/.codebuddy/SYNC.md 第五节，公司电脑同步后需手动补 ~/.bashrc 的环境变量

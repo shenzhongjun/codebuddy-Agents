@@ -62,7 +62,39 @@
 - 重要冲突（双边都改了同一文件且语义冲突）必须先问用户，不得擅自二选一
 - 提交信息默认由 `sync.sh` 生成（`配置更新 <时间> @ <hostname>`），便于区分来源
 
-## 五、快速验证清单
+## 五、权限模式与安全守则（2026-10-17 新增，两机必须一致）
+
+用户要求**零弹窗**运行 CodeBuddy，配置分三层，其中一层不随 git 同步，新机器需手动补：
+
+### 1. bypassPermissions（随 settings.json 同步）
+
+`settings.json` 中 `"permissions": { "defaultMode": "bypassPermissions" }`，普通命令自动放行。
+
+### 2. full pass 环境变量（⚠️ 不随 git 同步，需手动配置）
+
+**bypassPermissions 默认仍会对 HIGH/CRITICAL 高危命令（如 `find -delete`）强制弹窗**，唯一开关是进程环境变量 `CODEBUDDY_IS_SANDBOX=1`。它只能写在 shell 环境里（官方刻意排除在 settings.json `env` 之外，防仓库提权）：
+
+```bash
+echo 'export CODEBUDDY_IS_SANDBOX=1' >> ~/.bashrc
+source ~/.bashrc   # 然后重启 codebuddy 会话
+```
+
+新机器部署时**必须执行这一步**，否则高危命令照样弹窗。生效标志：状态栏权限模式名变红。allow 列表只保留 `Bash(rm:*)`、`Bash(rmdir:*)` 兜底（防未 source bashrc 的环境），其余已清空——full pass 生效后 allow 全部多余。
+
+### 3. deny 防误删绊网（随 settings.json 同步，full pass 下唯一安全网）
+
+约 25 条：`rm -rf /`、`~`、`~/*`、`/*`、`/mnt`、`/etc`、`/usr`、`/var`、`/home` 等灾难路径，`mkfs`、`sudo rm/mkfs/dd`。优先级最高，任何模式都拦。
+
+**局限须知**：deny 是前缀匹配，变量间接（`D=/etc; rm -rf $D`）、旗标换序、相对路径等变体挡不住——它只防"原样照写"的手滑，不是安全边界。
+
+### 4. 行为守则（已写入记忆，随 memory/ 同步）
+
+- 批量删除/覆盖前必须先 dry-run（列出将删内容）确认后再执行
+- 绝不碰项目工作目录之外的路径
+- 给命令/配置前必须先逐部分解释含义和副作用，再让用户决定
+- git/同步操作全部由 CodeBuddy 代劳，重要冲突先问用户
+
+## 六、快速验证清单
 
 接手后先跑一遍确认环境正常：
 
@@ -71,6 +103,7 @@ cd ~/.codebuddy
 git remote -v                 # 应指向 git@github.com:shenzhongjun/codebuddy-config.git
 git config user.name          # zhouyj（repo-local）
 git status --short            # 看有无未提交改动
+echo "FULLPASS=$CODEBUDDY_IS_SANDBOX"   # 应输出 FULLPASS=1（本会话进程内），否则检查 ~/.bashrc
 echo '{"workspace":{"current_dir":"/home/zhouyj"},"context_window":{"used_percentage":50,"remaining_percentage":50}}' | ./statusline-command.sh
 ```
 
