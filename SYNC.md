@@ -43,21 +43,7 @@
 4. 同意后 `sync.sh`（快进合并）或按用户取舍合并后推送
 5. 涉及 statusline 脚本变更时，合并前先用模拟 JSON 实测一遍脚本输出
 
-## 三、配置层级（重要，曾因此出过混淆事故）
-
-| 层级 | 路径 | 进同步仓库？ |
-|---|---|---|
-| 用户级 | `~/.codebuddy/settings.json` | **是** |
-| 项目级 | `<项目>/.codebuddy/settings.json` | 否 |
-| 项目本地 | `<项目>/.codebuddy/settings.local.json` | 否 |
-
-- 会话里点"始终允许"时，规则写入**当时所在项目**的 `settings.local.json`，不是用户级
-- 一个会话实际生效的权限 = 三层合并（项目 local > 项目 > 用户）
-- 曾发生的事故：用户在 multiomics_pipeline 项目攒了几十条 allow（samtools/plink/awk 等），全写在该项目的 `settings.local.json` 里；另一会话只看用户级文件以为"只有 rm/rmdir"，造成"配置丢失"的误会。**通用命令应提权到用户级 settings.json 才能双机同步**
-- `settings.local.json` 按设计是项目私有，不要纳进同步（各项目授权路径不同）
-- 权限配置仅在**会话启动时**读取，改完需重启会话才生效
-
-## 四、历史踩坑记录（教训）
+## 三、历史踩坑记录（教训）
 
 1. **gitignore 白名单需要逐级解禁**：git 无法重新包含"被忽略目录的子路径"。放行 `projects/home-zhouyj/memory/` 用了整条链：
    `!/projects/` → `/projects/*` → `!/projects/home-zhouyj/` → `/projects/home-zhouyj/*` → `!/projects/home-zhouyj/memory/`
@@ -66,17 +52,16 @@
 3. **老版本 git**：本机 git 不支持 `git init -b <branch>`（默认分支为 master，远程同用 master，勿改名）。
 4. **本机无 jq**：statusline 脚本等一律用 python3 解析 JSON。
 5. **transcript 结构**：AI 会话标题在 `type:"ai-title"` 行的 `aiTitle` 字段（中文）；`type:"summary"` 行是内部续传摘要（英文），别搞混。statusline 已按此实现。
-6. **合并 statusline 双版本**：两边各自迭代过脚本时，先确认功能等价（模拟 JSON 实测）再取并集，不要盲目覆盖任何一方。
-7. **公司端首次部署**用的是 `git reset --hard origin/master`——只适用于该机器白名单内文件无自定义改动时；有本地改动先备份 `~/.codebuddy`。
+6. **公司端首次部署**用的是 `git reset --hard origin/master`——只适用于该机器白名单内文件无自定义改动时；有本地改动先备份 `~/.codebuddy`。
 
-## 五、红线
+## 四、红线
 
 - 不同步会话转录、凭据、缓存（见白名单外一切内容）
 - **不 force push**；历史分歧用 rebase/merge 解决
 - 重要冲突（双边都改了同一文件且语义冲突）必须先问用户，不得擅自二选一
 - 提交信息默认由 `sync.sh` 生成（`配置更新 <时间> @ <hostname>`），便于区分来源
 
-## 六、快速验证清单
+## 五、快速验证清单
 
 接手后先跑一遍确认环境正常：
 
