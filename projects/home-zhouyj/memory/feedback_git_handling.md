@@ -1,10 +1,10 @@
 ---
-name: git 操作由 CodeBuddy 代劳
-description: 用户不会自己用 git，所有 git 操作（pull/push/commit/冲突处理）都由 CodeBuddy 执行；重要冲突必须先询问用户
+name: git/全局配置/同步操作由 CodeBuddy 代劳
+description: 用户不会自己用 git，所有 git 操作与全局配置、双机同步操作（pull/push/commit/冲突处理/改配置写文档）都由 CodeBuddy 执行；重要冲突必须先询问用户
 type: feedback
 ---
 
-用户不自己操作 git。凡涉及 git（拉取、提交、推送、分支、冲突处理），直接由 CodeBuddy 代为执行，不需要给用户 git 命令让他自己跑。
+用户不自己操作 git。凡涉及 git（拉取、提交、推送、分支、冲突处理），直接由 CodeBuddy 代为执行，不需要给用户 git 命令让他自己跑。**全局配置修改与 ~/.codebuddy 双机同步操作也一并由 CodeBuddy 代劳**（用户 2026-10-17 明确委托），改完配置/文档后 commit+push 并汇报结果即可。
 
 **Why:** 用户明确说"我不会自己用git的，都是告诉你让你来弄"（2026-10-14，CodeBuddy 配置双机同步场景）。
 

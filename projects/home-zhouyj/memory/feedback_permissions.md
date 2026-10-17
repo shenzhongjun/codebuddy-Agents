@@ -6,7 +6,7 @@ type: feedback
 
 用户长期以 bypassPermissions 模式运行，希望所有命令（含高危删除类）零弹窗自动执行。不要建议用户"重新开启确认"、"谨慎使用"，也不要拿 allow 白名单当万能解。
 
-**Why:** 用户是生信分析工程师，在自己控制的 Linux 工作服务器上跑流程（GWAS/甲基化），频繁执行 find -delete、rm、批量文件操作，弹窗严重打断工作流。曾多次因此发火，认为我记不住他的配置。已在 `~/.codebuddy/settings.json` 配置 `defaultMode: bypassPermissions` + 大量 allow 白名单 + deny 挡灾难删除。
+**Why:** 用户是生信分析工程师，在自己控制的 Linux 工作服务器上跑流程（GWAS/甲基化），频繁执行 find -delete、rm、批量文件操作，弹窗严重打断工作流。曾多次因此发火，认为我记不住他的配置。现状：`~/.codebuddy/settings.json` 配置 `defaultMode: bypassPermissions` + deny 挡灾难删除，allow 仅剩 rm/rmdir 兜底，full pass 靠 `~/.bashrc` 的 CODEBUDDY_IS_SANDBOX=1。
 
 **How to apply:**
 
