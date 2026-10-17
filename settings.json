@@ -33,7 +33,16 @@
       "Bash(rm -rf /lib64:*)",
       "Bash(rm -rf /boot:*)",
       "Bash(rm -rf /root:*)",
-      "Bash(rm -rf /var:*)"
+      "Bash(rm -rf /var:*)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -fr /*)",
+      "Bash(rm -rf ~/*)",
+      "Bash(rm -fr ~/*)",
+      "Bash(rm -rf /mnt)",
+      "Bash(mkfs:*)",
+      "Bash(sudo rm:*)",
+      "Bash(sudo mkfs:*)",
+      "Bash(sudo dd:*)"
     ]
   },
   "enabledPlugins": {
