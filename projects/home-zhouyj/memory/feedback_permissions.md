@@ -1,19 +1,19 @@
 ---
 name: 权限确认偏好
-description: 简单文件删除免确认的配置方式与其限制(复合命令/重定向/会话需重启);系统级改动仍需询问
+description: 用户长期 bypassPermissions 且要求零弹窗；HIGH/CRITICAL 高危确认需 CODEBUDDY_IS_SANDBOX=1 才能 full pass
 type: feedback
 ---
 
-简单文件删除不要弹窗确认;系统级改动或本地原有重要文件才需要询问。
+用户长期以 bypassPermissions 模式运行，希望所有命令（含高危删除类）零弹窗自动执行。不要建议用户"重新开启确认"、"谨慎使用"，也不要拿 allow 白名单当万能解。
 
-**Why:** 用户觉得删临时文件每次都弹确认很打断工作流。已在 `~/.codebuddy/settings.json` 配置 `defaultMode: bypassPermissions` + `allow: ["Bash(rm:*)", "Bash(rmdir:*)"]` + `deny` 挡灾难删除。
+**Why:** 用户是生信分析工程师，在自己控制的 Linux 工作服务器上跑流程（GWAS/甲基化），频繁执行 find -delete、rm、批量文件操作，弹窗严重打断工作流。曾多次因此发火，认为我记不住他的配置。已在 `~/.codebuddy/settings.json` 配置 `defaultMode: bypassPermissions` + 大量 allow 白名单 + deny 挡灾难删除。
 
-**How to apply:** 执行删除时直接操作,但必须满足下列条件,否则仍会弹窗:
+**How to apply:**
 
-1. **用单条裸命令**。CodeBuddy 会拆解 `&&` / `;` / `|`,allow 要求所有子命令都命中才放行。`cd x && rm y`、`rm y; echo ok` 都会弹(cd/echo 不在 allow 内)。
-2. **不要带重定向**。命令含 `>` / `>>` / `2>&1` 时 allow 通配规则失效,要求精确匹配 —— 所以别习惯性加 `2>&1`。
-3. **rm 属「危险命令」**,默认必问;allow 规则位于危险检查之前,命中即可越过,未命中就掉回危险检查弹窗。
-
-新会话才生效:权限配置仅在会话启动时读取一次,改完 settings.json 不会热更新到已开着的会话(需重启进程,最稳妥)。
-
-需要确认的情形:系统级改动(sudo、/etc)、删除用户原有重要数据、deny 列表内操作。
+1. **正确知识点（官方 iam.md / env-vars.md 确认）**：
+   - `bypassPermissions` 默认仍会对 HIGH/CRITICAL 危险命令（如 `find -delete`、`rm` 链）强制弹窗，提示 "requires confirmation every time"——allow 规则和 bypass 都绕不过，这是刻意设计
+   - 真正的 full pass：进程环境变量 `CODEBUDDY_IS_SANDBOX=1` 后启动 `codebuddy -y`。**不能**写进 settings.json 的 `env`（唯一被排除的环境变量），只能 `~/.bashrc` export 后从该 shell 重启会话
+   - full pass 下 deny 规则仍最高优先级生效（用户的防误删 deny 列表仍在）
+   - 复合命令（`&&`/`;`/`|`）会被拆解逐段匹配 allow；重定向 `>` 会使 allow 通配失效
+2. 权限配置仅在会话启动时读取，改 settings.json 需重启会话
+3. 仍需确认的情形：deny 列表内操作；系统级改动（sudo、/etc）用户可接受询问

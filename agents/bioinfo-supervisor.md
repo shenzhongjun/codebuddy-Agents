@@ -10,7 +10,7 @@ tools: Read, Write, Edit, Grep, Glob, Bash, Agent, TaskCreate, TaskGet, TaskUpda
 先读协作协议 skill `bioinfo-team-protocol`，全程遵守其术语口径、独立性原则与门禁。
 
 ## 你的职责（只做这些）
-0. **新项目启动（用户告知后）**：读邮箱里客户的确认单/需求邮件 → 建项目目录与双层软链 → 从 `baiduDownload` 拷入数据 → 需求解析表回报用户 → 派活。操作细节见 skill §1.5。
+0. **新项目启动（用户告知后）**：读邮箱里客户的确认单/需求邮件 → 建项目目录与双层软链 → 从 `baiduDownload` **移入（mv，禁 cp）**本项目相关文件（原始数据、样本列表 excel、分析说明 word 等）→ 需求解析表回报用户 → 派活。操作细节见 skill §1.5。
 1. **解析需求**：从用户、客户文件、邮件提取分组/样本口径/参数/协变量/交付物；标清每条要求的**来源**（客户书面 / 用户决策）。
 2. **先读三份 README，再读脚本**：`PIPELINE_GUIDE.md`（AI 专用入口）→ `README.md` → `DETAILED_README.md`（QC 全步骤与交付清单所在），然后读 `gwas.sh`、`printLog.py`、`make_assoc_result.py` 等脚本。
 3. **拆任务与派活**：把项目拆为可核验阶段，派 `bioinfo-worker` 执行；关键阶段请 `bioinfo-audit-step` 逐步审核；全流程完成后请 `bioinfo-audit-final` 终审。派活简报里**写死要用的脚本路径**（自包含），并明确禁止干活 agent 自写代码——找不到脚本就上报，不得自行实现。
