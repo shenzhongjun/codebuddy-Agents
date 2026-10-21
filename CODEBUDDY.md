@@ -42,3 +42,8 @@
 - 用户纠正记"原错误做法→正确做法→原因"；与旧记忆矛盾时覆盖旧条并注明日期。
 - 用户说"记住，所有项目通用"→写入本文件；否则只写当前项目记忆。
 - "全局记忆"=本文件；各启动目录的记忆统称"项目记忆"，同级无主次。
+
+## 公司电脑环境（智因东方）
+- 本机为智因东方公司电脑；同机有 auto 账号（uid 3508，家目录 /home/auto，同 development 组）。
+- 登录 auto 账号：用户确认命令 `q su auto` 可登录 auto 账号（2026-10-21 用户提供，按用户口径为准）。
+- AI 实测备注（同日）：`q` 实为公司 query 工具（/mnt/share01/tools/bin/q），非交互执行 `q su auto` 仅打印 query 帮助；`su auto`/`sudo` 均需密码，AI 无法非交互切换。需要 auto 身份操作（如清理 /tmp 下 auto 属主的残留锁）时，请用户交互登录执行：`rm -rf /tmp/-tencent-ai-codebuddy-code-update.lock`。
