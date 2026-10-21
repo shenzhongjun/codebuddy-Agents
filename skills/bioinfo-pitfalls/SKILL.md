@@ -1,11 +1,11 @@
 ---
 name: bioinfo-pitfalls
-description: 生信流程陷阱清单（ChinaMAP 网站并发/JWT 陷阱、生成文本 tab 分隔、Rplots.pdf 副产物等）。bioinfo-worker / bioinfo-audit-step / bioinfo-audit-final 开工前必须用 Skill 工具加载本清单；主管派活简报中须提醒对方加载。
+description: 生信流程陷阱清单（ChinaMAP 网站并发/JWT 陷阱、生成文本 tab 分隔、Rplots.pdf 副产物等）。bioinfo-executor / bioinfo-audit-step / bioinfo-audit-final 开工前必须用 Skill 工具加载本清单；主管派活简报中须提醒对方加载。
 ---
 
 # 生信流程陷阱清单
 
-> 由 bioinfo-worker / bioinfo-audit-step / bioinfo-audit-final 在开工前加载。其它高频坑（`--covar-number`、fam 性别、样本名规范等）见 `bioinfo-worker` skill 的坑清单，此处不重复。
+> 由 bioinfo-executor / bioinfo-audit-step / bioinfo-audit-final 在开工前加载。其它高频坑（`--covar-number`、fam 性别、样本名规范等）见 `bioinfo-executor` skill 的坑清单，此处不重复。
 
 ## 1. ChinaMAP 网站（mbiobank）
 - **并发上限**：每账号并发 2 个任务，超限时 Submit **静默失败**（不报错但任务没建）→ 控制并发，提交后复查任务列表确认任务真实存在。

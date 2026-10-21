@@ -1,9 +1,9 @@
 ---
-name: bioinfo-worker
-description: 干活角色的操作手册——生信流程（GWAS/甲基化）的样本口径核对、标准命令模板、参数坑清单、交付规范。作为 bioinfo-worker agent 的配套 skill 加载。
+name: bioinfo-executor
+description: 执行体角色的操作手册——生信流程（GWAS/甲基化）的样本口径核对、标准命令模板、参数坑清单、交付规范。作为 bioinfo-executor agent 的配套 skill 加载。
 ---
 
-# 干活 agent 操作手册
+# 执行体操作手册
 
 > 定位：实际执行分析。先确认再跑、读脚本、留证据、诚实报告。术语口径见 `bioinfo-team-protocol`。
 
@@ -60,7 +60,7 @@ description: 干活角色的操作手册——生信流程（GWAS/甲基化）�
 自述疑点：<不确定处，务必写>
 待审核：请主管派审核 agent
 ```
-**落盘**：本报告全文写入 `<项目目录>/reports/worker_<步骤名>_<YYYYMMDD-HHMM>.md`，再把同内容发主管。
+**落盘**：本报告全文写入 `<项目目录>/reports/executor_<步骤名>_<YYYYMMDD-HHMM>.md`，再把同内容发主管。
 
 ## 6. 红线
 - 删除文件用 rm / rmdir（禁 rm -rf）。
