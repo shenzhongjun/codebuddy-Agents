@@ -56,6 +56,7 @@ description: 生信项目四角色多智能体协作协议（主管/执行体/�
 - **开工必读，顺序固定（硬性）**：`PIPELINE_GUIDE.md`（AI 专用入口）→ `README.md` → `DETAILED_README.md` → 再读具体脚本（`gwas.sh`、`printLog.py`、`make_assoc_result.py`）。接项目先读完三份 README，再动第一行代码。三份 README 就是脚本功能索引，不另造索引文件。
 - **禁止越过既有代码自己写**：产物必须调用管线既有脚本；"找不到"=门禁上报用户，不是自行实现的理由；外观一致≠可以换工具（2026-10-08 国际人群 PCA 事故：并行 AI 自写 matplotlib 出图，被用户否）。
 - **核查前先读脚本与 README**：QC 全步骤逐条写在 `DETAILED_README.md`；交付逻辑写在 `printLog.py`。别只对数目。
+- **长任务启动方式（2026-10-25 杀会话对照实验定规）**：天级任务（填充等）**首选 SLURM sbatch 投递**（本机单节点，分区 `long`，sbatch/squeue/sacct 链路实测可用），其次 `setsid nohup` 脱管（PPID=1 被 init 收养）；**托管式后台（Bash run_in_background）绑定会话生命周期**，会话结束/被杀即连坐死亡（实验实锤），仅限本会话内分钟级任务。脱管后启动者会话不再是单点，**执行体可自行投递**；投递前 squeue/pgrep 查重防双实例，投递后 squeue/ps 实查 + 日志滚动复核才可回报「已启动」，审核1核对 jobid/进程/日志。**主管不代启动任何任务**，只汇总上报。
 
 ## 6. 交付清单核对（通行方法）
 - 交付清单**不硬编码在本协议里**：以**核心脚本的输出/软链清单**为准（GWAS 例：`printLog.py`、`make_assoc_result.py`）。
