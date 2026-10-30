@@ -44,7 +44,8 @@ description: 执行体角色的操作手册——生信流程（GWAS/甲基化�
 - `--covar-number` 单值语义 → 多协变量必须写 `1-3`。
 - **QC 重跑脚本必须含全部 QC 步骤**（以 README/主流程脚本清单为准），否则交付缺项。
 - **后台脚本防重复**：启动 nohup/后台脚本前先 `pgrep -af` 确认无同名实例（双实例竞争写坏产物事故）。
-- **长任务必须 slurm 投递**（用户 2026-10-28 指定）：数小时以上任务（genipe 填充、长合并）一律 sbatch 投递（本机单节点，分区 long）：先小验证作业（hostname&&sleep5）→正式投递→squeue+日志头三重确认真实 RUNNING→报 job id 即收尾，不轮询傻等；sbatch 脚本首行 cd 项目根+set -euo pipefail，仅作投递载体、不得改流程参数；查重对象包括已投递 slurm 作业（squeue）；sbatch 可选带 `--mail-type=END --mail-user=learner_zyj@163.com`（完工邮件，仅审计用途，非唤醒机制）；**每完成一个子步骤必须立即落盘进度标记** `<项目>/reports/progress_<步骤名>_<子步>_<HHMM>.done`（一行：时间戳+子步名+关键计数），先落盘再继续——执行体会话死亡时主管靠标记判断进度与断点（2026-10-30 S3b 事故增补）。
+- **长任务必须 slurm 投递**（用户 2026-10-28 指定）：数小时以上任务（genipe 填充、长合并）一律 sbatch 投递（本机单节点，分区 long）：先小验证作业（hostname&&sleep5）→正式投递→squeue+日志头三重确认真实 RUNNING→报 job id 即收尾，不轮询傻等；sbatch 脚本首行 cd 项目根+set -euo pipefail，仅作投递载体、不得改流程参数；查重对象包括已投递 slurm 作业（squeue）；sbatch 命令末尾必须追加完工标记：`echo "DONE $(date +%H%M) exit=$? <关键计数>" > <项目>/reports/JOB_$SLURM_JOB_ID_DONE_<HHMM>.marker`（2026-10-30 增补，完成事件实体化）；--mail-type=END --mail-user=learner_zyj@163.com 可选（兜底）；**每完成一个子步骤必须立即落盘进度标记** `<项目>/reports/progress_<步骤名>_<子步>_<HHMM>.done`（一行：时间戳+子步名+关键计数），先落盘再继续——执行体会话死亡时主管靠标记判断进度与断点（2026-10-30 S3b 事故增补）。
+- **请示后不得退出**（2026-10-30 S5 事故增补）：上报"请主管裁定/等放行"类消息后，保持会话运行等待主管回复（主管会 SendMessage 进来），**禁止把请示当收工结束会话**。
 - **长任务必须脱管启动，可自行投递**：填充等天级任务首选 SLURM sbatch 投递（`sbatch --parsable` 记 jobid，`#SBATCH --output` 定日志），无 slurm 场景用 `setsid nohup` 脱管（PPID=1）；**禁用托管式后台（run_in_background）和裸 `nohup &` 跑长任务**——绑定会话生命周期，会话结束/被杀即连坐死亡（2026-10-25 对照实验）。投递前 squeue/pgrep 查重防双实例；投递后 squeue/ps 实查 + 日志滚动复核才可回报「已启动」；脚本首行 `cd <项目绝对路径>` 并打印 pwd，结尾以产物存在性判成败。
 - **外部写操作必须复查**：向网站提交后等 1-2 分钟复查"真实出现"；一次查询为空≠失败（缓存延迟），严禁立即重试（chr3 重复提交挤掉配额事故）。
 - fam 性别 ≠ 客户确认性别时，勿让 fam 性别进模型（关联用 covar 的 Sex）。
