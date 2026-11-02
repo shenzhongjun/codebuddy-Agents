@@ -40,6 +40,7 @@ samtools mpileup -f $REF -r chr19:33792700-33792800 -q 20 -Q 20 \
 ```
 
 - 深度骤降判断 indel：纯合/高 VAF 插入位点，下一个碱基的深度 ≈ 不带插入的 reads 数。
+- **路3（ITD/大插入必做）：soft-clip 接头解析**。ITD reads 在 final.bam 比对层常为 0 条 I CIGAR（被软截断），CIGAR/ mpileup 双路全 0 不代表没有 ITD。正确做法：统计区内 reads 的 (软截断锚点POS, clip序列)，**clip 序列无法回贴参考窗口 = 新接头实锤**；肿瘤 vs 对照各跑一遍计数。原因： tandem dup 的 novel junction 只存在于"jump-back"处，比对器把重复拷贝截掉，信号全在 soft-clip 里（DDN26025701：肿瘤 807+ 条 vs 对照 0 条，而 CIGAR 双路均 0）。
 - **参考基因组路径**从流程脚本里找（如 `grep -o "/[^ \"']*\.\(fa\|fasta\)" 脚本.py`），不要猜。
 
 ### Step 3 伪影/胚系识别特征清单
@@ -69,6 +70,10 @@ curl -s -X POST https://gnomad.broadinstitute.org/api -H 'Content-Type: applicat
   -d '{"query":"query{ variant(variantId:\"19-33792753-A-G\", dataset:gnomad_r2_1){ exome{ac an af} genome{ac an af} } }"}'
 ```
 
+# 4) ClinVar 判级（esearch 找 ID → esummary 看判级）
+curl -s "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=clinvar&term=CEBPA+AND+c.247delC&retmode=json"
+curl -s "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=clinvar&id=<ID>&retmode=json"
+
 - 判读：**常见（AF>0.1%）即胚系多态**；东亚人群频率（Korea1K/KOREAN）单独看，中国患者尤其参考。罕见但对照中出现的低频信号仍是伪影。
 - 别忘了**项目自己的 VEP 注释**（anno/…/anno_vep.txt）——里面往往已经写了 ClinVar 判级（如 Benign/Likely_benign, ClinGen CA209407），只是报告流程没采纳。
 
@@ -90,6 +95,10 @@ curl -s -X POST https://gnomad.broadinstitute.org/api -H 'Content-Type: applicat
 5. 跨平台相关性低 ≠ 不同患者。
 6. 参考基因组路径从流程脚本 grep，不猜。
 7. gnomAD API 429 限流时用 NCBI ESummary（db=snp）替代，频率信息反而更全（含 Korea1K）。
+8. **深度剖面法（重复区/侧翼深度比估 VAF）会被扩增子覆盖度梯度废掉**：肿瘤和对照在同一窗口呈同样的深度爬坡，比值法定量完全失真。原因：panel 扩增子各位置覆盖度天然不均匀。VAF 改用接头/事件 reads ÷ 侧翼深度。
+9. **caller 的 VAF 口径互不相同**（ScanITD AO/DP、ext caller RVD/RDP、muts.xls Mut_depth/All_depth），同一 ITD 可报 5%~45%。定性只看对照有无，定量必须注明分母口径。
+10. **mpileup 在 GC-rich 锚点深度被 BAQ 压制**（实测 chr19:33792404 实深 ~6500 只报 2674，插入 reads 数甚至超过 mpileup 深度）。位点深度一律以 CIGAR 全量计数为准，mpileup 深度仅作参考。
+11. dbSNP ESummary 里 STR 位点的 SPDI 字段会列出多种重复数等位（rs762459325 列出 5 种）——这本身就是 STR 多态的佐证；global_populations 字段可能缺失，勿据此判罕见。
 
 ## 案例档案（CEBPA 假阳性，2026-10）
 
@@ -99,3 +108,12 @@ DDN26025084：panel 判 CEBPA 双等位阳性（AVJ506）。核查结论——�
 - P188delinsPS 12% = 深度截断虚高，实测肿瘤 2.6% vs 对照 2.3%，无富集；
 - 样本关系：AVJ505=WES / AVJ506=panel / DZ=对照，同一患者（用户确认）。
 最终：CEBPA 双突变阴性，报告应更正。
+
+### 案例二（DDN26025701，2026-10-21）：FLT3-ITD + CEBPA 双突变均为真（阳性复核成立）
+
+样本 AVK584（骨髓，NBAP panel，~6500x）/ 对照 AVK584DZ，hg19。报告 FLT3-ITD 阳性 + CEBPA 双等位阳性，独立复核**均真**：
+- FLT3-ITD：chr13:28608217-28608276 60bp TDUP（JM 区）。CIGAR/mpileup 双路 0 条插入 → soft-clip 接头解析：肿瘤 807+ 条（clip 末 12mer=TTCTCTGGCGTA 不回贴参考），对照 0 条。8 条 caller 表示共享同一 EYDLKWEFP motif = 同一事件的比对摆位。克隆 VAF≈20-25%（muts.xls 44.7% 偏高，口径问题）。
+- CEBPA N 端 c.247delC p.Q83fs（33793074）：肿瘤 46% vs 对照 0.2%，ClinVar 988381 = Pathogenic/Likely pathogenic。
+- CEBPA C 端 c.917_918insGCG p.R306dup（33792404，bZIP 基本区，框内）：肿瘤 43% vs 对照 0.2%，ClinVar 未收录。
+- +6GCGGGT（33792732）：肿瘤 62% = 对照 63% → rs762459325 胚系多态（同案例一），不计入突变。低频 0.2-2.3% calls（S190P/P189H 等）为 STR 区伪影。
+- 启示：与案例一同款 muts.xls，但这次是真阳性——**同一套流水线在两个项目一个假阳一个真阳，逐 reads 验证才是唯一裁判**；双等位 trans 相位 670bp 读长跨不过，按 Shih 2008 规律（N+C 双突变均为反式）+ VAF 口径支持。
