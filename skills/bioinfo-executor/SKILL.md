@@ -36,6 +36,7 @@ description: 执行体角色的操作手册——生信流程（GWAS/甲基化�
   - **`--covar-number` 用范围写法**（单值=只取该序号）；跑完 `grep 'covariate.*loaded'` 核对。
   - 协变量性别取自 covar 文件（客户修正值）；**不要加 `sex` 修饰符**（否则取 fam 性别）。
 - 交付：按核心脚本的输出/软链清单产出（协议第 6 节）；`printLog.py` 负责 QC 交付组装。
+- **AI 不打包不压缩**（用户 2026-10-30 重申红线）：产出整理到 gwas_result/ 即止，zip/上传由用户完成；交付目录内禁止 log/中间件/索引文件（逐项对齐历史项目交付集）。
 
 ## 3. 甲基化关键点
 - 版本先确认；`toBetas=TRUE`；OOM 加 swap；纯 QC 的 MISSING 属预期；champ4.3 用其 Rscript 路径。
