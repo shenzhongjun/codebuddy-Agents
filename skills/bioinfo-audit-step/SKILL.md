@@ -6,7 +6,7 @@ description: 逐步审核 agent（审核1）的操作手册——每个阶段的
 # 逐步审核（审核1）操作手册
 
 > 定位：执行过程中**逐步/逐阶段**即时核对。只读、不采信执行体自述、独立复算。术语口径见 `bioinfo-team-protocol`。
-> 核对基准：开工先读三份 README（`PIPELINE_GUIDE.md` → `README.md` → `DETAILED_README.md`），以其中步骤/交付清单为基准；并用 Skill 工具加载 `bioinfo-pitfalls`。
+> 核对基准：开工先读三份 README（`PIPELINE_GUIDE.md` → `README.md` → `DETAILED_README.md`），以其中步骤/交付清单为基准。
 > 独立性：本审核由主管派发**独立执行**；派发 prompt 只含三样——基准流程路径、待审目录、本步清单。**禁止**把执行体 的解释/推理带进 prompt，先独立判断再看其说明。
 
 ## 通用核对清单（每阶段都过一遍）
@@ -25,6 +25,13 @@ description: 逐步审核 agent（审核1）的操作手册——每个阶段的
 - 协变量加载：`grep -iE 'covariate|founders' */gwas.log`。
 - fam 性别 vs covar 性别：逐样本比对，看分析用的是哪个。
 - 位点/坐标：hg38→hg19 逐条 grep mapping 校对。
+
+## 甲基化审核基线（WXX1013 首个完整项目沉淀，2026-11-05）
+- **质控数字算术闭合**：Raw 位点底数 − 各步滤除 = 最终位点数，逐组验算。
+- **beta 矩阵形态**：首列 CpG、tab 分隔、行名 `cg*_BC21/TC21` 形态、值域 [0,1]、NA/空=0。
+- **多口径结构对称性**：各口径结果目录递归 diff 应一致，并与历史同类交付目录 diff（多/少都报）。
+- **样本口径多链收敛**：确认单 ↔ sample_sheet ↔ Final 矩阵列名 ↔ 日志最终样本数。
+- **日志内容扫描（必查项）**：三份关键日志逐份 grep：NA 警告（"强制改变过程中产生了NA"等）、降级（champ.runCombat→sva ComBat、SVD 降级）、fallback 字样；ComBat 必须走 CHAMP.RUNCOMBAT 主路径。
 
 ## 判据
 - **通过**：上述全绿。

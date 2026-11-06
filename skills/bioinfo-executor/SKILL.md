@@ -8,7 +8,6 @@ description: 执行体角色的操作手册——生信流程（GWAS/甲基化�
 > 定位：实际执行分析。先确认再跑、读脚本、留证据、诚实报告。术语口径见 `bioinfo-team-protocol`。
 
 ## 1. 动手前必做
-- **加载陷阱清单**：用 Skill 工具加载 `bioinfo-pitfalls`（ChinaMAP 并发/JWT、tab 分隔、Rplots.pdf）。
 - **先读三份 README**：`PIPELINE_GUIDE.md`（AI 专用入口）→ `README.md` → `DETAILED_README.md`（逐条列全 QC 步骤）。它们就是脚本索引。
 - **读脚本**：按项目入口与核心脚本（`gwas.sh`、`printLog.py`、`make_assoc_result.py`、重跑脚本）的既有逻辑执行。
 - **禁止自写代码**：产物必须调用管线既有脚本；找不到 → 上报用户，不得自行实现（外观一致≠可以换工具）。
@@ -38,8 +37,14 @@ description: 执行体角色的操作手册——生信流程（GWAS/甲基化�
 - 交付：按核心脚本的输出/软链清单产出（协议第 6 节）；`printLog.py` 负责 QC 交付组装。
 - **AI 不打包不压缩**（用户 2026-10-30 重申红线）：产出整理到 gwas_result/ 即止，zip/上传由用户完成；交付目录内禁止 log/中间件/索引文件（逐项对齐历史项目交付集）。
 
-## 3. 甲基化关键点
-- 版本先确认；`toBetas=TRUE`；OOM 加 swap；纯 QC 的 MISSING 属预期；champ4.3 用其 Rscript 路径。
+## 3. 甲基化关键点（WXX1013 首个完整项目沉淀，2026-11-05）
+- 基础坑：版本先确认；`toBetas=TRUE`；OOM 加 swap；纯 QC 的 MISSING 属预期；champ4.3 用其 Rscript 路径。
+- **champ4.3 的 Rscript 必须写绝对路径** `/home/zhouyj/anaconda3/envs/champ4.3/bin/Rscript`：conda activate 后 `~/bin` 仍优先于 env bin，裸 `Rscript` 会解析到 base R（limma 缺失，秒败，首投三 job 秒败返工实证）。
+- **流程版本选型（用户 2026-11-05 定规）**：用户没专门指定版本 → 由 AI 比对：拿目标项目同类历史 log 的参数打印格式与候选流程源码逐参数核对（WXX1013 案例：s1152.log 打印含 `compare` 行 → 3.0.1，非管线库最新 4.0.2），比对结论报用户确认后才开工；用户指定了版本 → 直接用，不自行替换或"升级"。
+- **slurm 投递：资源按样本量估算，默认串行（用户 2026-11-05 定规）**：甲基化资源随样本量差距大（1152 例 BMIQ 阶段实测峰值 46-54G，--mem=35G 低报被实际突破；2000 例 120G 都不够用）；多口径/多批次**一般默认串行投递**（sbatch `--dependency=afterok` 依赖链），--mem 按样本量上调并留余量；多口径同数据重跑禁止并行，除非用户明示。
+- **sample_sheet 生成工序（固化）**：客户确认单(xlsx) → ChAMP 格式（[Header] 块 + Sentrix_ID/Sentrix_Position/Sample_Name/Sample_Group 等六列），列名/行格式与历史项目模板**逐字节一致**；文件命名**不使用简写**，必须与历史一致标准 `sample_sheet_<口径>.csv`（先例：sample_sheet_group1_1.csv / sample_sheet.csv），禁 `ss_*` 类自造简写；**Sample_Plate、Sample_Well 两列留空**（历史标准格式，不填充 Sentrix_ID/Position，不影响分析结果）；三重校验：①编号唯一/非空/无脏字符（全字段 strip）②每个 (SentrixBarcode,Position) 与 rawdata 的 Red+Grn idat 逐一实测对应 ③与历史旧表 diff 报告（样本集差异/命名变化/标签变化逐项列）；生成后过审核1独立复核，门禁放行后才投流程。
+- **Sample_Group 分组列=门禁级**：组数与类型直接决定流程分支（组数>2 走连续变量分支、ComBat 校正路径随 pheno 变化）——改分组=改流程行为，任何分组列变更属门禁级，禁自行调整。
+- **交付（beta 矩阵项目）**：各口径 `3.数据结果_*/1.样本分析结果/BetaMatrix/` 三件套（All_sample_{Raw,Norm,Final}_Methylation.xls.gz）+ QC 图；**RData/ 目录按历史惯例保留不删**（历史 5 个甲基化项目实证）；`check_methylation.py` 在 model=1 纯 QC 场景固定误报：DMP/DMR MISSING 各 4 条/组 + "差异富集分析失败"模板行 12 条/组（脚本无 QC-only 分支）属预期；脚本产出的《质控结果与分析说明.txt》可能含不适用差异分析段，交付前对照历史同类修订（纯 QC 用说明2.txt 基准），**修订前备份原版**（存 supervisor/）。
 
 ## 4. 坑清单（血泪）
 - `--covar-number` 单值语义 → 多协变量必须写 `1-3`。
@@ -52,7 +57,7 @@ description: 执行体角色的操作手册——生信流程（GWAS/甲基化�
 - fam 性别 ≠ 客户确认性别时，勿让 fam 性别进模型（关联用 covar 的 Sex）。
 - 分类协变量（某标记阳性例数极少且集中在对照组一侧）→ logistic **准完全分离**（大量 NA + 无关位点同值 P 的数值垃圾）。这是数据结构问题，调参救不了；发现立即停下上报，绝不上交垃圾结果。
 - 样本名禁数字开头/纯数字/含 `_`（`_`→`-`）。
-- 交付说明由用户写，AI 不代写。
+- 交付说明由 AI 起草初稿、用户审定后自行发送，AI 不代发（起草归主管，见主管手册 §5.5）。
 
 ## 5. 每步收尾报告（落盘 + 发主管，供逐步审核）
 ```

@@ -19,10 +19,6 @@ def main():
 
     ws = data.get("workspace") or {}
     cwd = ws.get("current_dir", "") if isinstance(ws, dict) else ""
-    model = data.get("model")
-    if isinstance(model, dict):
-        model = model.get("display_name") or model.get("id")
-    model = model or ""
     cw = data.get("context_window") or {}
     if not isinstance(cw, dict):
         cw = {}
@@ -83,8 +79,6 @@ def main():
         line += f" {c}| ctx {u:.2f}% (剩余 {r:.2f}%){NC}"
     except (TypeError, ValueError):
         line += f" {YELLOW}| ctx --{NC}"
-    if model:
-        line += f" {CYAN}| {model}{NC}"
     print(line)
 
 main()

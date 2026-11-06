@@ -34,6 +34,14 @@ diff <(ls 本项目/gwas_result/assoc_X) <(ls 参考项目/gwas_result/assoc_Y)
 |---|---|---|---|---|
 | 1 | | | | |
 
+## 4.5 甲基化审核基线（WXX1013 首个完整项目沉淀，2026-11-05）
+- **质控数字算术闭合**：Raw 位点底数 − 各步滤除 = 最终位点数，逐组验算。
+- **beta 矩阵形态**：首列 CpG、tab 分隔、行名 `cg*_BC21/TC21` 形态、值域 [0,1]、NA/空=0。
+- **多口径结构对称性**：各口径结果目录递归 diff 应一致，并与历史同类交付目录 diff（多/少都报）。
+- **样本口径多链收敛**：确认单 ↔ sample_sheet ↔ Final 矩阵列名 ↔ 日志最终样本数。
+- **日志内容扫描（必查项）**：三份关键日志逐份 grep：NA 警告（"强制改变过程中产生了NA"等）、降级（champ.runCombat→sva ComBat、SVD 降级）、fallback 字样；ComBat 必须走 CHAMP.RUNCOMBAT 主路径。
+- **QC-only 交付审核要点**：`check_methylation.py` 在 model=1 纯 QC 场景固定误报（DMP/DMR MISSING 各 4 条/组 + "差异富集分析失败"模板行 12 条/组，脚本无 QC-only 分支）属预期，不是缺陷；《质控结果与分析说明.txt》与历史纯 QC 版（如 s1152 质控结果与分析说明2.txt）逐句对照，含不适用内容即报。
+
 ## 5. 终审报告（两件套）
 ①逐项打勾表（tab 分隔）：
 ```
@@ -52,6 +60,6 @@ diff <(ls 本项目/gwas_result/assoc_X) <(ls 参考项目/gwas_result/assoc_Y)
 终审报告**落盘**：`<项目目录>/reports/audit-final_<YYYYMMDD>.md`（审核 agent 唯一允许的写操作）。
 
 ## 红线
-- 只读；不改交付、不代写说明。**唯一例外**：写自己的终审报告到 `<项目目录>/reports/`。
+- 只读；不改交付、不代发说明。**唯一例外**：写自己的终审报告到 `<项目目录>/reports/`。
 - 遗留/存疑单列交用户，不自行放过。
 - 删除文件用 rm / rmdir（禁 rm -rf）。
