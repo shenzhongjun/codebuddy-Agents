@@ -10,12 +10,8 @@
 !/skills/
 !/mcp.json
 
-# /home/zhouyj 项目的记忆目录（两台机器上该路径一致，可同步）
-!/projects/
-/projects/*
-!/projects/home-zhouyj/
-/projects/home-zhouyj/*
-!/projects/home-zhouyj/memory/
+# 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护
+# （2026-11-09 起；此前曾放行 projects/home-zhouyj/memory/，已移除）
 
 # 不同步：会话记录、缓存、日志、凭据等机器相关内容
 # traces/ logs/ history.jsonl user-state.json plugins/ 其余 projects/* ...

@@ -20,9 +20,10 @@
 | `sync.sh` | 双机同步便捷脚本（自动 commit + pull --rebase + push） |
 | `SYNC.md` | 本交接文档 |
 | `agents/`、`skills/` | 自定义子代理与技能（生信团队协议相关） |
-| `projects/home-zhouyj/memory/` | `/home/zhouyj` 项目的记忆目录（两机该路径一致） |
 
-**明确不同步**：`projects/` 其余内容（会话转录）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据。
+**明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据。
+
+> 记忆分工（2026-11-09 用户定规）：`CODEBUDDY.md` = 用户画像级全局记忆，两台机器同步；各目录的 `memory/` = 工作内容/项目级记忆，**不同步**，两机各自维护。
 
 ## 二、日常操作
 
@@ -40,14 +41,13 @@
 
 1. `git fetch origin` → `git log master..origin/master` 看新提交
 2. `git diff --stat master origin/master` 看涉及文件
-3. **先向用户展示差异要点，经同意再合并**——用户明确要求过（特别是 settings.json、记忆文件这类双边都可能改的）
+3. **先向用户展示差异要点，经同意再合并**——用户明确要求过（特别是 settings.json 这类双边都可能改的）
 4. 同意后 `sync.sh`（快进合并）或按用户取舍合并后推送
 5. 涉及 statusline 脚本变更时，合并前先用模拟 JSON 实测一遍脚本输出
 
 ## 三、历史踩坑记录（教训）
 
-1. **gitignore 白名单需要逐级解禁**：git 无法重新包含"被忽略目录的子路径"。放行 `projects/home-zhouyj/memory/` 用了整条链：
-   `!/projects/` → `/projects/*` → `!/projects/home-zhouyj/` → `/projects/home-zhouyj/*` → `!/projects/home-zhouyj/memory/`
+1. **gitignore 白名单需要逐级解禁**：git 无法重新包含"被忽略目录的子路径"。历史上放行 `projects/home-zhouyj/memory/` 用过整条链：`!/projects/` → `/projects/*` → `!/projects/home-zhouyj/` → `/projects/home-zhouyj/*` → `!/projects/home-zhouyj/memory/`。**该链已于 2026-11-09 随"项目记忆不同步"规则整体移除**，教训保留供以后放行其他深层路径参考。
    修改白名单后务必 `git status` 验证只多出了预期文件。
 2. **git 身份**：本机无全局 git 身份，曾导致 `sync.sh` commit 失败（`无法自动探测邮件地址`）。已配置 repo-local：`zhouyj <zhouyj@example.com>`。若换机器部署，新仓库同样要配。
 3. **老版本 git**：本机 git 不支持 `git init -b <branch>`（默认分支为 master，远程同用 master，勿改名）。
@@ -58,6 +58,7 @@
 ## 四、红线
 
 - 不同步会话转录、凭据、缓存（见白名单外一切内容）
+- **不同步各机的项目记忆**（`projects/*/memory/`）：两台机器只共享 `CODEBUDDY.md` 这份画像级记忆，工作内容/项目级规则各自维护
 - **不 force push**；历史分歧用 rebase/merge 解决
 - 重要冲突（双边都改了同一文件且语义冲突）必须先问用户，不得擅自二选一
 - 提交信息默认由 `sync.sh` 生成（`配置更新 <时间> @ <hostname>`），便于区分来源
@@ -87,7 +88,7 @@ source ~/.bashrc   # 然后重启 codebuddy 会话
 
 **局限须知**：deny 是前缀匹配，变量间接（`D=/etc; rm -rf $D`）、旗标换序、相对路径等变体挡不住——它只防"原样照写"的手滑，不是安全边界。
 
-### 4. 行为守则（已写入记忆，随 memory/ 同步）
+### 4. 行为守则（已写入全局记忆 CODEBUDDY.md，随 git 同步）
 
 - 批量删除/覆盖前必须先 dry-run（列出将删内容）确认后再执行
 - 绝不碰项目工作目录之外的路径
