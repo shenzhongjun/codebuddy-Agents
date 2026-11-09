@@ -8,6 +8,8 @@
 !/CODEBUDDY.md
 !/agents/
 !/skills/
+# 公司机专属技能，不进同步（2026-11-09）
+/skills/somatic-variant-verification/
 !/mcp.json
 
 # 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护
