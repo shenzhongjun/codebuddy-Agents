@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CodeBuddy statusline: /path | 会话主题 | ctx 已用% (剩余 %) | 模型
+# CodeBuddy statusline: /path | 会话主题 | ctx 已用% (剩余 %)（模型名由新版 CodeBuddy 自带，不重复显示）
 # 主题回退链: ai-title → 周期总结(优先中文) → 首条用户消息
 input=$(cat)
 
