@@ -54,6 +54,7 @@
 4. **本机无 jq**：statusline 脚本等一律用 python3 解析 JSON。
 5. **transcript 结构**：AI 会话标题在 `type:"ai-title"` 行的 `aiTitle` 字段（中文）；`type:"summary"` 行是内部续传摘要（英文），别搞混。statusline 已按此实现。
 6. **公司端首次部署**用的是 `git reset --hard origin/master`——只适用于该机器白名单内文件无自定义改动时；有本地改动先备份 `~/.codebuddy`。
+7. **`git rm --cached` 后用 pull --rebase 会真删工作区文件**（2026-11-09 公司机实证）：把文件移出索引的提交本身只删索引，但本机 rebase 重放该提交时 git 按"删除"执行，工作区文件一并消失（当时误以为 `--cached` 能一直保住文件，丢了 MEMORY.md 与一份记忆）。停跟踪前先把要保留的文件复制到目录外，合并完成后再放回；操作后必须 `ls` 复查，别只看 `git status`。
 
 ## 四、红线
 
