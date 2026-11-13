@@ -8,8 +8,14 @@
 !/CODEBUDDY.md
 !/agents/
 !/skills/
-# 公司机专属技能，不进同步（2026-11-09）
+# 技能按机器拆分（2026-11-13）：somatic-variant-verification 属公司机，其余 6 个全是家里私有，均不进同步
 /skills/somatic-variant-verification/
+/skills/bioinfo-audit-final/
+/skills/bioinfo-audit-step/
+/skills/bioinfo-executor/
+/skills/bioinfo-pitfalls/
+/skills/bioinfo-supervisor/
+/skills/bioinfo-team-protocol/
 !/mcp.json
 
 # 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护
