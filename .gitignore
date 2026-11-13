@@ -8,6 +8,12 @@
 !/CODEBUDDY.md
 !/agents/
 !/skills/
+# 4 个生信角色 agent 属家里私有（2026-11-13）
+/agents/bioinfo-audit-final.md
+/agents/bioinfo-audit-step.md
+/agents/bioinfo-executor.md
+/agents/bioinfo-supervisor.md
+
 # 技能按机器拆分（2026-11-13）：somatic-variant-verification 属公司机，其余 6 个全是家里私有，均不进同步
 /skills/somatic-variant-verification/
 /skills/bioinfo-audit-final/
