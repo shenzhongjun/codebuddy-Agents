@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# CodeBuddy statusline: /path | 会话主题 | ctx 已用% (剩余 %)（模型名由新版 CodeBuddy 自带，不重复显示）
-# 主题回退链: ai-title → 周期总结(优先中文) → 首条用户消息
+# CodeBuddy status line
+# 提示符：[MM-DD HH:MM:SS| 当前目录]
+# 附加：会话主题（ai-title → 周期总结 → 首条用户消息）+ ctx 使用率
 input=$(cat)
 
 python3 - "$input" <<'PYEOF'
@@ -8,6 +9,8 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
+
 
 def main():
     try:
@@ -17,13 +20,13 @@ def main():
     if not isinstance(data, dict):
         data = {}
 
+    # ---- 提示符 ----
+    now = datetime.now().strftime("%m-%d %H:%M:%S")
     ws = data.get("workspace") or {}
     cwd = ws.get("current_dir", "") if isinstance(ws, dict) else ""
-    cw = data.get("context_window") or {}
-    if not isinstance(cw, dict):
-        cw = {}
-    used, rem = cw.get("used_percentage"), cw.get("remaining_percentage")
+    cwd = cwd or data.get("cwd") or os.getcwd()
 
+    # ---- 会话主题 ----
     title = ""
     periodic_any = ""
     fallback = ""
@@ -32,8 +35,11 @@ def main():
         sid = data.get("session_id")
         c = data.get("cwd") or cwd
         if sid and c:
-            tp = os.path.join(os.path.expanduser("~/.codebuddy/projects"),
-                              c.strip("/").replace("/", "-"), sid + ".jsonl")
+            tp = os.path.join(
+                os.path.expanduser("~/.codebuddy/projects"),
+                c.strip("/").replace("/", "-"),
+                sid + ".jsonl",
+            )
     if tp:
         try:
             with open(tp, encoding="utf-8", errors="replace") as f:
@@ -44,7 +50,7 @@ def main():
                         continue
                     t = e.get("type")
                     if t == "ai-title" and e.get("aiTitle"):
-                        title = e["aiTitle"]  # 取最后一条（可能被更新过）
+                        title = e["aiTitle"]
                     elif t == "summary":
                         s = (e.get("summary") or "").strip()
                         if not s:
@@ -62,24 +68,32 @@ def main():
     if len(title) > 40:
         title = title[:40] + "…"
 
-    BLUE = "\033[01;34m"
-    WHITE = "\033[01;37m"
-    GREEN = "\033[01;32m"
-    YELLOW = "\033[01;33m"
-    RED = "\033[01;31m"
-    CYAN = "\033[01;36m"
-    NC = "\033[00m"
+    # ---- ctx 使用率 ----
+    cw = data.get("context_window") or {}
+    if not isinstance(cw, dict):
+        cw = {}
+    used, rem = cw.get("used_percentage"), cw.get("remaining_percentage")
 
-    line = f"{BLUE}{cwd}{NC}"
+    DIM    = "\033[2m"      # 结构字符：中括号、竖线
+    TIME   = "\033[38;5;117m"  # 日期时间：亮天蓝（不加粗）
+    CYAN   = "\033[38;5;80m"  # 路径：亮青（不加粗）
+    WHITE  = "\033[01;37m"  # 主题：加粗白
+    GREEN  = "\033[32m"
+    YELLOW = "\033[01;33m"
+    RED    = "\033[31m"
+    RESET  = "\033[0m"
+
+    line = f"{DIM}[{RESET}{TIME}{now}{RESET}{DIM}| {RESET}{CYAN}{cwd}{RESET}{DIM}]{RESET}"
     if title:
-        line += f" {WHITE}| {title}{NC}"
+        line += f" {DIM}| {RESET}{WHITE}{title}{RESET}"
     try:
         u, r = float(used), float(rem)
-        c = RED if u >= 90 else (YELLOW if u >= 70 else GREEN)
-        line += f" {c}| ctx {u:.2f}% (剩余 {r:.2f}%){NC}"
+        c = RED if u >= 70 else (YELLOW if u >= 50 else GREEN)
+        line += f" {DIM}| {RESET}{c}ctx {u:.2f}% (剩余 {r:.2f}%){RESET}"
     except (TypeError, ValueError):
-        line += f" {YELLOW}| ctx --{NC}"
+        line += f" {DIM}| {RESET}{YELLOW}ctx --{RESET}"
     print(line)
+
 
 main()
 PYEOF
