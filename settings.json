@@ -59,5 +59,8 @@
     "type": "command",
     "command": "bash /home/zhouyj/.codebuddy/statusline-command.sh"
   },
-  "trustAll": true
+  "trustAll": true,
+  "memory": {
+    "autoMemoryEnabled": false
+  }
 }

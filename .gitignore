@@ -4,6 +4,7 @@
 !/settings.json
 !/statusline-command.sh
 !/sync.sh
+!/del-session.sh
 !/SYNC.md
 !/CODEBUDDY.md
 !/agents/
