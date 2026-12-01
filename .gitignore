@@ -7,22 +7,9 @@
 !/del-session.sh
 !/SYNC.md
 !/CODEBUDDY.md
-!/agents/
-!/skills/
-# 4 个生信角色 agent 属家里私有（2026-11-13）
-/agents/bioinfo-audit-final.md
-/agents/bioinfo-audit-step.md
-/agents/bioinfo-executor.md
-/agents/bioinfo-supervisor.md
-
-# 技能按机器拆分（2026-11-13）：somatic-variant-verification 属公司机，其余 6 个全是家里私有，均不进同步
-/skills/somatic-variant-verification/
-/skills/bioinfo-audit-final/
-/skills/bioinfo-audit-step/
-/skills/bioinfo-executor/
-/skills/bioinfo-pitfalls/
-/skills/bioinfo-supervisor/
-/skills/bioinfo-team-protocol/
+# agents/ 与 skills/ 属本机私有，整体不同步（2026-11-30 起；此前逐条排除，改为整目录）
+/agents/
+/skills/
 !/mcp.json
 
 # 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护

@@ -61,6 +61,6 @@
   },
   "trustAll": true,
   "memory": {
-    "autoMemoryEnabled": false
+    "autoMemoryEnabled": true
   }
 }
