@@ -49,7 +49,18 @@
 
 `agents/`、`skills/` 全量入库，每台机器只在工作区摆自己用的那部分。仓库里始终是全部文件，sparse-checkout 只控制工作区显示哪些；未检出的文件 git 标记 skip-worktree，commit / push 不会误删。
 
-**家里机**：全量，不配。
+**家里机**（排除公司机独有的 skill）：
+
+```bash
+cd ~/.codebuddy
+git sparse-checkout init --cone
+git sparse-checkout set \
+  agents \
+  skills/agent-system-maintenance skills/bioinfo-audit-final skills/bioinfo-audit-step \
+  skills/bioinfo-executor skills/bioinfo-supervisor skills/bioinfo-team-protocol skills/sysops
+```
+
+`agents` 必须列出，否则整个 agents 目录从工作区消失；其余六项是家里机自己的 skill。
 
 **公司机**一次性配置：
 
