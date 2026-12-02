@@ -56,15 +56,15 @@
 ```bash
 cd ~/.codebuddy
 git sparse-checkout init --cone
-git sparse-checkout set \
-  CODEBUDDY.md SYNC.md settings.json mcp.json sync.sh statusline-command.sh del-session.sh \
-  skills/somatic-variant-verification
+git sparse-checkout set skills/somatic-variant-verification
 ```
 
-改清单：`git sparse-checkout set <新清单>`（整条覆盖，不是追加）。
+cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings.json、mcp.json、sync.sh、statusline-command.sh、del-session.sh 等）由 cone 自动包含，不要写进 set；写了会报 `fatal: 'CODEBUDDY.md' is not a directory`（2026-12-02 公司机实测）。
+
+改清单：`git sparse-checkout set <目录清单>`（整条覆盖，不是追加；必须一直带着 `skills/somatic-variant-verification`，漏了本机自己的 skill 会从工作区消失）。
 恢复全量：`git sparse-checkout disable`。
 
-新增自己的 skill 后要同时做两件事：`git add skills/<名字>` 提交推送，并把路径加进本机的 sparse-checkout 清单（否则本机也看不见）。
+新增自己的 skill 后要同时做两件事：`git add skills/<名字>` 提交推送，并把目录加进本机的 sparse-checkout 清单（否则本机也看不见）。
 
 ## 三、历史踩坑记录（教训）
 
