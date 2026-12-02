@@ -19,7 +19,7 @@
 | `statusline-command.sh` | 状态栏脚本（python3 解析 JSON，显示 路径/会话主题/ctx%；模型名由 CodeBuddy 新版自带，不重复显示） |
 | `sync.sh` | 双机同步便捷脚本（自动 commit + pull --rebase + push） |
 | `SYNC.md` | 本交接文档 |
-| `agents/`、`skills/` | 自定义子代理与技能（生信团队协议相关） |
+| `agents/`、`skills/` | 自定义子代理与技能；全量入库，各机器用 sparse-checkout 决定工作区显示哪些（见「按机稀疏检出」） |
 
 **明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据。
 
@@ -45,6 +45,27 @@
 4. 同意后 `sync.sh`（快进合并）或按用户取舍合并后推送
 5. 涉及 statusline 脚本变更时，合并前先用模拟 JSON 实测一遍脚本输出
 
+### 按机稀疏检出（sparse-checkout）
+
+`agents/`、`skills/` 全量入库，每台机器只在工作区摆自己用的那部分。仓库里始终是全部文件，sparse-checkout 只控制工作区显示哪些；未检出的文件 git 标记 skip-worktree，commit / push 不会误删。
+
+**家里机**：全量，不配。
+
+**公司机**一次性配置：
+
+```bash
+cd ~/.codebuddy
+git sparse-checkout init --cone
+git sparse-checkout set \
+  CODEBUDDY.md SYNC.md settings.json mcp.json sync.sh statusline-command.sh del-session.sh \
+  skills/somatic-variant-verification
+```
+
+改清单：`git sparse-checkout set <新清单>`（整条覆盖，不是追加）。
+恢复全量：`git sparse-checkout disable`。
+
+新增自己的 skill 后要同时做两件事：`git add skills/<名字>` 提交推送，并把路径加进本机的 sparse-checkout 清单（否则本机也看不见）。
+
 ## 三、历史踩坑记录（教训）
 
 1. **gitignore 白名单需要逐级解禁**：git 无法重新包含"被忽略目录的子路径"。历史上放行 `projects/home-zhouyj/memory/` 用过整条链：`!/projects/` → `/projects/*` → `!/projects/home-zhouyj/` → `/projects/home-zhouyj/*` → `!/projects/home-zhouyj/memory/`。**该链已于 2026-11-09 随"项目记忆不同步"规则整体移除**，教训保留供以后放行其他深层路径参考。
@@ -61,7 +82,8 @@
 - 不同步会话转录、凭据、缓存（见白名单外一切内容）
 - **不同步各机的项目记忆**（`projects/*/memory/`）：两台机器只共享 `CODEBUDDY.md` 这份画像级记忆，工作内容/项目级规则各自维护
 - **不 force push**；历史分歧用 rebase/merge 解决
-- 重要冲突（双边都改了同一文件且语义冲突）必须先问用户，不得擅自二选一
+- 轻微冲突（双边都改同一文件但语义不互斥、无争议取舍）：直接合并处理，事后必须汇报干了什么（保留/删除/改动了哪些条目），不得让用户不知情
+- 重要冲突（双边都改了同一文件且语义冲突）必须先问用户，不得擅自二选一；涉及删除用户既有内容的，按重要冲突先问后改
 - 提交信息默认由 `sync.sh` 生成（`配置更新 <时间> @ <hostname>`），便于区分来源
 
 ## 五、权限模式与安全守则（2026-10-17 新增，两机必须一致）
