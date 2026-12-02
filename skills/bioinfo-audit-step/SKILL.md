@@ -22,7 +22,7 @@ description: 逐步审核 agent（审核1）的操作手册——每个阶段的
 - [ ] **分析项未超范围**：对照需求解析表「分析项」行，核执行体有没有做表外的分析/质控/图表（性别相关尤其注意，见协议 §6.2）；超出即标偏差。
 - [ ] **交付回执齐套**：执行体收尾报告带齐三要素（结果文件绝对路径 / 自检报告 / 未解决事项）；绝对路径逐个确认文件真实存在；自检报告里的版本与步骤以实测核对，与其自述不符即标 偏差。
 - [ ] **外部与副产物**：外部工具（ChinaMap 等）提交的任务必须能在平台上查到真实存在；交付目录不得含 `Rplots.pdf` 等 R 副产物。
-- [ ] **台账检查点**：先 grep `~/work/multiomics_pipeline/docs/incidents.md` 里与本阶段相关的条目，按「检查点」列实测（如 `grep -rn "pgrep -af" workspace/shell/`、会话里 `Agent({resume:` 是否出现、请示前 `blocked_*.md` 是否落盘）。结论写进报告一行：`台账条目 <事故摘要>：检查点通过/未通过`；本阶段不涉及的条目跳过，不硬凑。
+- [ ] **台账检查点**：先 grep `~/work/multiomics_pipeline/docs/体系维护/incidents.md` 里与本阶段相关的条目，按「检查点」列实测（如 `grep -rn "pgrep -af" workspace/shell/`、会话里 `Agent({resume:` 是否出现、请示前 `blocked_*.md` 是否落盘）。结论写进报告一行：`台账条目 <事故摘要>：检查点通过/未通过`；本阶段不涉及的条目跳过，不硬凑。
 
 ## 各阶段独立复算样例（GWAS）
 - **协变量加载**：`--covar-number` 必须写范围（如 `1-3`，单值只取该序号）；`grep -iE 'covariate|founders' *.log` 核 "covariates loaded" 数对（"1 out of 3" = 只加载 1 个，打回）。
