@@ -7,9 +7,9 @@
 !/del-session.sh
 !/SYNC.md
 !/CODEBUDDY.md
-# agents/ 与 skills/ 属本机私有，整体不同步（2026-11-30 起；此前逐条排除，改为整目录）
-/agents/
-/skills/
+# agents/ 与 skills/ 已纳入主仓库（2026-12-02）；各机器用 git sparse-checkout 决定工作区显示哪些
+!/agents/
+!/skills/
 !/mcp.json
 
 # 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护
