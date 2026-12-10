@@ -6,7 +6,7 @@ description: 逐步审核 agent（审核1）的操作手册——每个阶段的
 # 逐步审核（审核1）操作手册
 
 > 定位：执行过程中**逐步/逐阶段**即时核对。只读、不采信执行体自述、独立复算。术语口径见 `bioinfo-team-protocol`。
-> 核对基准：开工先读三份 README（`PIPELINE_GUIDE.md` → `README.md` → `DETAILED_README.md`），以其中步骤/交付清单为基准。
+> 核对基准：开工先读两份 README（`README.md` → `DETAILED_README.md`），以其中步骤/交付清单为基准。
 > 独立性：本审核由主管派发**独立执行**；派发 prompt 只含三样——基准流程路径、待审目录、本步清单。**禁止**把执行体的解释/推理带进 prompt，先独立判断再看其说明。
 
 ## 通用核对清单（每阶段都过一遍）
@@ -29,7 +29,7 @@ description: 逐步审核 agent（审核1）的操作手册——每个阶段的
 - **坐标系**：hg19/hg38 与填充来源匹配（1000G→hg19、ChinaMap→hg38）；hg38→hg19 逐条 grep mapping 校对。
 - **脚本溯源**：日志必须 grep 到 `pca.r`/`mht.r`/`printLog.py`/`make_assoc_result.py` 等的实际调用。
 - 样本集：`awk '{print $2}' *.fam | sort | comm - / 集合运算` 做多链一致性与关键个体核对。
-- fam 性别 vs covar 性别：逐样本比对，看分析用的是哪个。
+- 性别做协变量时：核 `covar.txt` 性别列在 `--covar-number` 范围内、命令未加 `sex`；fam 与 covar 不一致属正常，只核分析用的是 covar。
 
 ## 甲基化审核基线
 - **质控数字算术闭合**：Raw 位点底数 − 各步滤除 = 最终位点数，逐组验算。

@@ -12,6 +12,7 @@
   "autoUpdates": true,
   "model": "deepseek-v4.1-flash",
   "showTokensCounter": true,
+  "promptSuggestionEnabled": false,
   "autoCompactWindow": 1000000,
   "permissions": {
     "defaultMode": "bypassPermissions",
@@ -43,6 +44,20 @@
       "Bash(sudo rm:*)",
       "Bash(sudo mkfs:*)",
       "Bash(sudo dd:*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/zhouyj/.codebuddy/hooks/inject_bioinfo_manuals.sh",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "enabledPlugins": {

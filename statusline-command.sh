@@ -28,6 +28,7 @@ def main():
 
     # ---- 会话主题 ----
     title = ""
+    custom_title = ""
     periodic_any = ""
     fallback = ""
     tp = data.get("transcript_path")
@@ -51,6 +52,8 @@ def main():
                     t = e.get("type")
                     if t == "ai-title" and e.get("aiTitle"):
                         title = e["aiTitle"]
+                    elif t == "custom-title" and (e.get("customTitle") or "").strip():
+                        custom_title = e["customTitle"].strip()
                     elif t == "summary":
                         s = (e.get("summary") or "").strip()
                         if not s:
@@ -64,7 +67,7 @@ def main():
                             fallback = s
         except OSError:
             pass
-    title = title or fallback or periodic_any
+    title = custom_title or title or fallback or periodic_any
     if len(title) > 40:
         title = title[:40] + "…"
 

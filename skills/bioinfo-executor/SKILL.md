@@ -9,7 +9,7 @@ description: 执行体角色的操作手册——生信流程（GWAS/甲基化�
 
 ## 1. 动手前必做
 - **脚本位置**：GWAS 脚本在 `~/work/multiomics_pipeline/gwas/`（`gwas.sh`、`printLog.py`、`make_assoc_result.py`、`gene_based.sh`、`prs.sh`、`annotation.sh`），甲基化脚本在 `~/work/multiomics_pipeline/methylation/`；下文只写文件名，均在对应子目录。
-- **先读三份 README**：`PIPELINE_GUIDE.md`（AI 专用入口）→ `README.md` → `DETAILED_README.md`（逐条列全 QC 步骤）。它们就是脚本索引。
+- **先读两份 README**：`README.md`（流程入口与项目约定）→ `DETAILED_README.md`（逐条列全 QC 步骤）。它们就是脚本索引。
 - **读脚本**：按项目入口与核心脚本（`gwas.sh`、`printLog.py`、`make_assoc_result.py`、重跑脚本）的既有逻辑执行。
 - **禁止自写代码**：产物必须调用管线既有脚本；找不到 → 上报用户，不得自行实现（外观一致≠可以换工具）。
 - **确认口径**：样本集、分组、参数、版本、坐标系——不确定先问，不臆测。

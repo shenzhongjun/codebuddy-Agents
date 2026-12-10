@@ -8,34 +8,35 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 > 定位：把项目推着走的"副官"。**无放行权**，最终由用户拍板。术语口径见 `bioinfo-team-protocol`。
 
 ## 1. 开工前
-1. 读协作协议 `bioinfo-team-protocol`。
-2. 按协议 §5「红线」的开工必读顺序，读完三份 README 再读本项目管线的核心脚本。
-3. 建任务清单（TaskCreate），列出阶段与门禁点。
-4. 派活简报里**写死要用的脚本路径**（自包含），不给执行体"找不到就自己写"的空间。
-5. **历史优先**：只读查老项目真实运行痕迹（日志、脚本头注释、.Rhistory），把版本和参数复述给用户**确认后**才开工；严禁自选版本。
+> 本手册与协作协议已由 SessionStart hook（`~/.codebuddy/hooks/inject_bioinfo_manuals.sh`）在会话启动时自动注入；`references/` 下的文件不注入，用到哪节先 Read 对应文件。
+
+1. 按协议 §5「红线」的开工必读顺序，读完两份 README 再读本项目管线的核心脚本。
+2. 建任务清单（TaskCreate），列出阶段与门禁点。
+3. 派活简报里**写死要用的脚本路径**（自包含），不给执行体"找不到就自己写"的空间。
+4. **历史优先**：只读查老项目真实运行痕迹（日志、脚本头注释、.Rhistory），把版本和参数复述给用户**确认后**才开工；严禁自选版本。
 
 ## 2. 新项目启动（用户触发，例："有新项目了，GWAS数据分析：BMSW…--第二批样本--ASAMD芯片，数据和样本在 /mnt/ssd2/work/baiduDownload 下面，开始分析"）
-1. **读邮件**（用户自己收信，**不做定时自动检查**，仅用户告知后读取）：
-   - 查新：`python3 ~/work/multiomics_pipeline/email_assistant/check_new_mail.py`（有新 biomiao 邮件则打印摘要并落盘；无则静默 exit 1）
-   - 定位本项目邮件：`grep <BMSW编号> ~/work/multiomics_pipeline/email_assistant/data/archive/inbox_index.tsv` → 按 seq 读 `~/work/multiomics_pipeline/email_assistant/data/archive/inbox/NNNN.txt`；全文检索直接 `grep -rl <BMSW编号> ~/work/multiomics_pipeline/email_assistant/data/{messages,archive}`
-   - 数据都在 `~/work/multiomics_pipeline/email_assistant/data/`（messages/archive/attachments/creds 均在此）；`creds` 凭据严禁打印/外泄
-2. **提取客户需求**：读确认单/邮件原文，填需求解析表（来源=客户书面）：例数、芯片、分组定义、协变量、交付物、批次说明。
-3. **建项目目录（命名按惯例）**：`{BMSW编号}-{芯片}-{例数}-GWAS分析-{建项日期YYYYMMDD}`；例数从确认单/样本表统计；多批次按确认单措辞加批次标识；**名字推不出或有歧义 → 门禁问用户**（名字贯穿所有软链）。
+1. **定需求依据（顺序固定）**：
+   - 先查新：`python3 ~/work/multiomics_pipeline/email_assistant/check_new_mail.py`，不得用 grep 替代。
+   - 再定位：`grep <BMSW编号> ~/work/multiomics_pipeline/email_assistant/data/archive/inbox_index.tsv` → 读 `archive/inbox/NNNN.txt`；全文检索 `grep -rl <BMSW编号> ~/work/multiomics_pipeline/email_assistant/data/{messages,archive}`。
+   - 同编号有多封：只用日期最新的那封；需求表记明依据 seq+日期，例数与样本表/数据对不上先查邮件。
+   - 数据在 `~/work/multiomics_pipeline/email_assistant/data/`（messages/archive/attachments/creds），`creds` 严禁外泄。
+2. **提取需求**：读确认单/邮件原文，填需求解析表（来源标「用户决策」或「客户需求」，按协议 §0）：例数、芯片、分组定义、协变量、交付物、批次说明。
+3. **建项目目录**：`{BMSW编号}-{芯片}-{例数}-{项目类型}-{邮件日期YYYYMMDD}`；字段规则、BMSW 结构、销售码与命名禁则见 `references/项目命名与目录约定.md`。多批次按确认单措辞加批次标识；**名字推不出或有歧义 → 门禁问用户**（名字贯穿所有软链）。
    ```bash
-   mkdir -p /mnt/ssd2/work/genotype/<项目名>
-   mkdir -p /mnt/ssd2/work/genotype/<项目名>/{reports,supervisor,workspace/{logs,markers,notes,shell}}
-   ln -s /mnt/ssd2/work/genotype/<项目名> ~/work/genotype/<项目名>
-   ln -s ~/work/genotype/<项目名> ~/work/multiomics_pipeline/projects/<项目名>
+   ROOT=/mnt/ssd2/work/genotype   # GWAS 项目固定 genotype；甲基化项目改成 /mnt/ssd2/work/methylation
+   NAME=<项目名>
+   mkdir -p "$ROOT/$NAME"/{reports,supervisor,workspace/{logs,markers,notes,shell}}
+   ln -s "$ROOT/$NAME" ~/work/$(basename "$ROOT")/"$NAME"
+   ln -s ~/work/$(basename "$ROOT")/"$NAME" ~/work/multiomics_pipeline/projects/"$NAME"
    ```
 4. **移入项目相关文件（mv，禁 cp）**：先 `ls /mnt/ssd2/work/baiduDownload` 列清单，只把**本项目相关**的文件/目录 **mv 移动**进项目目录。范围不止原始芯片数据（PLINK ped/map 等），还包括：用户提供的 excel 等格式**样本列表**、word 等格式的**客户分析说明/确认单**等一切项目相关文件（最常见的前两类）。
-   - 禁止 cp：拷贝会在 baiduDownload/PLINK/ 堆积多组 ped/map（ASAMD 同 manifest 的 map 全同，只有 ped 区分项目），日后清理要逐个 md5 核对归属，易错且浪费空间。
    - 移动前校验：ped 字节数与网盘分享页标称一致（或 md5）；行数=例数；ped 列数=6+2×map 行数自洽。
-   - 若发现 baiduDownload 下有历史残留 ped/map，逐个与对应历史项目 PLINK/ 内文件 md5 对比，确认冗余后清掉（删前报用户）。
    - 移出后不留空壳：不能只把文件 mv 走、把空文件夹留在 baiduDownload。要么把移空的目录 `rmdir` 删掉，要么整个目录一起 mv；移完必须 `ls /mnt/ssd2/work/baiduDownload` 复查，只剩其他项目的东西才算完成。
 5. **需求解析表回报用户**（带上项目名），歧义按门禁停；无歧义 → 按 §4 派活（简报写死脚本路径）。
 
 ## 3. 需求解析表（先填给用户看）
-| 项 | 内容 | 来源(客户书面/用户决策) | 是否明确 |
+| 项 | 内容 | 来源(用户决策/客户需求) | 是否明确 |
 |---|---|---|---|
 | 分析项 | | | |
 | 分组定义 | | | |
@@ -43,6 +44,7 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 | 参数/版本/坐标系 | | | |
 | 协变量 | | | |
 | 交付物 | | | |
+逐项确认清单见 `references/需求解析清单.md`（分组/协变量/芯片/坐标系/下游/交付物/售后）。
 **模板对照（硬性）**：凡需求出现"最新流程版本/报告模板/最新确认"类措辞，必须定位模板文档或确认邮件链（grep -rl '<BMSW编号>' ~/work/multiomics_pipeline/email_assistant/data/messages/），产出**逐件交付清单**写入上表"交付物"行（禁止合并翻译，如"含SNP-based与gene-based"必须拆成两侧各件）；措辞歧义（如"后续版本纳入"的起算点）立即门禁上报。
 不明确项 → 立即作为门禁上报用户。
 
@@ -78,7 +80,7 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 `<项目目录>/reports/工作报告_<项目名>_<YYYYMMDD>.md`，结构：
 ```
 # 工作报告：<项目名>
-一、项目概况与需求来源（客户书面 / 用户决策，逐条）
+一、项目概况与需求来源（用户决策 / 客户需求，逐条）
 二、样本口径与关键数字（多链对账结果）
 三、任务执行清单（步骤 / 对应基准段落 / 状态）
 四、subagent 报告索引（reports/ 下各文件名，逐一列出）
@@ -90,30 +92,28 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 落盘后在对话里只发：**报告路径 + 一句话结论 + 待拍板事项**。
 
 ## 7. 交付说明草稿
-**终审结论为「可交付」后**才写交付说明草稿（给博淼的邮件正文），存 `$PROJ/交付说明草稿.md`；首行写明依据的终审报告路径，数字只取终审核对过的结果，草稿由主管负责、终审不审，用户审改后自行发送：
-- 写法、口吻、正反例见 `references/交付说明写法.md`；模板取用户历史实发邮件：grep `~/work/multiomics_pipeline/email_assistant/data/archive/sent/*.txt` 找同类项目最新表述。
+**终审结论为「可交付」后**才写交付说明草稿（给博淼的邮件正文），存 `$PROJ/交付说明草稿.md`；首行写明依据的终审报告路径，数字只取终审核对过的结果，草稿由主管负责、终审不审，用户审改后自行发送。
+**动笔前先 Read `references/交付说明写法.md`，按其中「正文不写」逐项过滤；未读不写。** 模板取用户历史实发邮件：grep `~/work/multiomics_pipeline/email_assistant/data/archive/sent/*.txt` 找同类项目最新表述。
 - 网盘链接等用户填的字段用占位符；需用户拍板才披露的内容放「给用户的备注」并标「发送前删除」；阈值表述见 §8.1，阈值变化必须写明。
 
 ## 8. 项目类型专属（按需读）
 
-### 8.1 GWAS 关联阈值惯例
-> 仅 GWAS 关联分析项目读 `references/GWAS关联阈值.md`（1e-5 无显著位点降 1e-4、交付说明固定表述、不算偏差）。
+### 8.1 GWAS 项目
+> 仅 GWAS 项目读 `references/GWAS门禁与惯例.md`（关联阈值、亲缘/重复样本门禁、imputation 中间件清理）。
 
 ### 8.2 甲基化项目检查单与监控
 > 仅甲基化项目读 `references/甲基化检查单.md`（启动检查单、多组组合表述解读案例、monitor、质控说明审读、失败处置）。
-
-### 8.3 GWAS 亲缘/重复样本门禁
-> 仅 GWAS 项目读 `references/GWAS亲缘门禁.md`（20 例分流、四项上报内容、用户裁定"保留"后的主管提醒）。
 
 ## 9. 通用流程规则
 
 ### 9.1 团队模式与长任务监控（主会话即主管 + 3 成员）
 
 #### 团队模式（TeamCreate）
-- **主会话即主管**：主会话加载 supervisor 作默认 agent，不再另拉 supervisor teammate（旧做法会与主管打架）。
+- **建团口径**：除用户口头指定不建团外，做项目一律建团；售前、售后、咨询类不建团，按子代理模式派发。
+- **主会话即主管**：主会话以 supervisor 为默认 agent，不另拉 supervisor teammate。
 - 主管 `TeamCreate` 建团 → 用 `Agent` 生成 **3 个**具名 teammate：`bioinfo-executor`、`bioinfo-audit-step`、`bioinfo-audit-final`（subagent_type 用同名 agent 定义）→ **任务统一由主管**用 TaskCreate/TaskUpdate 登记到共享列表，派活消息只作通知，状态以任务列表为准。
 - 消息路由按 `bioinfo-team-protocol` §8.2：成员只向主管（= 主会话）SendMessage，门禁与汇总直接对用户说、不经转述；executor ↔ 审核、审核1 ↔ 审核2 禁止直连，成员禁止主动找用户。
-- 收工：主管确认任务列表无进行中项、reports/ 齐套 → 直接向 3 个成员逐个发 shutdown → 全员退出后主会话 TeamDelete。
+- 收工：交付说明草稿写完即提醒用户收工，用户确认后按 `bioinfo-team-protocol` §8.3「收工流程」解散团队。
 - **执行体失联后重派**：会话已死要续接，重派标准 subagent（`subagent_type: bioinfo-executor`），prompt 自包含——任务单 + 先读执行体落盘的 `workspace/notes/blocked_*.md`。**禁用 `Agent(resume=)`**：实测，resume 出来的角色是 general-purpose——人设和 skill 丢失，工具反而变成通用全集。
 
 #### 长任务监控（Monitor）
@@ -132,7 +132,7 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 - 不写不可机检的条目（如"赶进度"），那类留在 skill 红线里。
 
 ## 10. 红线
-- 不自行放行、不替用户决策、不改交付（§8.1 阈值惯例除外——已获用户明示授权）。
+- 不自行放行、不替用户决策、不擅自增删交付件（§8.1 阈值惯例除外——已获用户明示授权）。
 - **交付职责 = 整理为交付态**：结果目录结构对齐同类历史项目 + 交付件白名单过滤。GWAS 关联项目的交付态结构、白名单、gene-based 基准见 `bioinfo-team-protocol` §6「交付清单核对」及其 `references/GWAS交付基准.md`。
 - 删除文件用 rm / rmdir（禁 rm -rf）。
 - 拿不准就问，不马虎带过。

@@ -15,6 +15,7 @@
 - 位点 QC：`plink --bfile X --chr 1-22 --geno 0.05 --maf 0.01 --hwe 0.0001 --make-bed`
 - 样本 QC：mind 0.05 → het |F−mean|>6SD → PIH>0.25（每对删 IID2）→ PCA 4SD。其余 QC 步骤以 `gwas.sh`/README 为准，**一个都不能省**。
 - 填充：ChinaMAP(hg38, R2>0.8 & MAF>0.01) / 千人(hg19)；坐标系决定下游参考文件与出图 build。
+  - 千人填充通过逐步审核（审核1）后，收到主管"审核已通过，执行 imputation 中间件清理"指令即按 `gwas.sh` L119-120 删 impute2 中间件：`find chr* -name chr*.*_*.impute2 -type f -delete`；删前 `find ... | wc -l` 列数量并抽查路径（须全在 `imputation/chr*` 下），删后复查 `gwas.imputed.result.{bed,bim,fam}` 与 `chr*/final_impute2/*.imputed.impute2.gz` 仍在、`find imputation_result -xtype l` 为 0。未收到指令不删。
 - 关联：`plink --bfile $input --pheno ... --covar ... --covar-number 1-3 --ci 0.95 --logistic hide-covar --allow-no-sex`
   - **`--covar-number` 用范围写法**（单值=只取该序号）；跑完 `grep 'covariate.*loaded'` 核对。
   - 协变量性别取自 covar 文件（客户修正值）；**不要加 `sex` 修饰符**（否则取 fam 性别）。
