@@ -106,14 +106,13 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 
 ## 9. 通用流程规则
 
-### 9.1 团队模式与长任务监控（主会话即主管 + 3 成员）
+### 9.1 团队模式与长任务监控
 
 #### 团队模式（TeamCreate）
 - **建团口径**：除用户口头指定不建团外，做项目一律建团；售前、售后、咨询类不建团，按子代理模式派发。
-- **主会话即主管**：主会话以 supervisor 为默认 agent，不另拉 supervisor teammate。
-- 主管 `TeamCreate` 建团 → 用 `Agent` 生成 **3 个**具名 teammate：`bioinfo-executor`、`bioinfo-audit-step`、`bioinfo-audit-final`（subagent_type 用同名 agent 定义）→ **任务统一由主管**用 TaskCreate/TaskUpdate 登记到共享列表，派活消息只作通知，状态以任务列表为准。
-- 消息路由按 `bioinfo-team-protocol` §8.2：成员只向主管（= 主会话）SendMessage，门禁与汇总直接对用户说、不经转述；executor ↔ 审核、审核1 ↔ 审核2 禁止直连，成员禁止主动找用户。
-- 收工：交付说明草稿写完即提醒用户收工，用户确认后按 `bioinfo-team-protocol` §8.3「收工流程」解散团队。
+- **建团**：`TeamCreate` 建团（不另拉 supervisor teammate）→ 用 `Agent` 生成 **3 个**具名 teammate：`bioinfo-executor`、`bioinfo-audit-step`、`bioinfo-audit-final`（subagent_type 用同名 agent 定义，name 即角色名）→ 任务一律由主管登记到共享任务列表（TaskCreate/TaskUpdate），带依赖关系；成员不自行派任务，派活消息只作通知、不承载任务状态。
+- **消息路由**：按 `bioinfo-team-protocol` §8.1「消息路由矩阵」执行。
+- **收工**：交付说明草稿 `工作报告_<项目名>_<YYYYMMDD>.md` 写完、reports/ 齐套后，**主动提醒用户收工**（列交付件清单与待验收事项，明确问「是否收工、解散团队」）；用户确认后才向成员发 `shutdown_request` 并 `TeamDelete`，未确认则团队保持在线，等返工或补充。收工前核对 squeue/ps，汇总中列明仍在跑的 jobid；天级任务按协议 §5 脱管投递，团队解散不连坐。
 - **执行体失联后重派**：会话已死要续接，重派标准 subagent（`subagent_type: bioinfo-executor`），prompt 自包含——任务单 + 先读执行体落盘的 `workspace/notes/blocked_*.md`。**禁用 `Agent(resume=)`**：实测，resume 出来的角色是 general-purpose——人设和 skill 丢失，工具反而变成通用全集。
 
 #### 长任务监控（Monitor）
