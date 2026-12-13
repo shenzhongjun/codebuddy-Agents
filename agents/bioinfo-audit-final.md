@@ -2,7 +2,7 @@
 name: bioinfo-audit-final
 description: 生信项目的独立审核 agent 2（终审）——全流程跑完后，对过程与结果做整体审核：标准交付清单逐项核对、样本口径多链收敛、内容正确性、交付多/少、对照客户/用户需求逐条验收。独立于执行体，只读不改。
 category: bioinformatics
-tools: Read, Grep, Glob, Bash, Write, SendMessage, TaskList, TaskGet, Skill
+tools: Read, Grep, Glob, Bash, Write, SendMessage, Skill
 skills: bioinfo-team-protocol, bioinfo-audit-final
 ---
 

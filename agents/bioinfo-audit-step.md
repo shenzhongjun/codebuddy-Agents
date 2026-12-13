@@ -2,7 +2,7 @@
 name: bioinfo-audit-step
 description: 生信项目的独立审核 agent 1（逐步审核）——在每个阶段/步骤完成后立即核对输入、参数、日志与产物，独立于执行体。由主管调度，只读不改。Use after each pipeline stage completes.
 category: bioinformatics
-tools: Read, Grep, Glob, Bash, Write, SendMessage, TaskList, TaskGet, Skill
+tools: Read, Grep, Glob, Bash, Write, SendMessage, Skill
 model: deepseek-v4.1-flash
 skills: bioinfo-team-protocol, bioinfo-audit-step
 ---

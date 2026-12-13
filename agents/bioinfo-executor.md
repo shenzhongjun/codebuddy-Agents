@@ -2,7 +2,7 @@
 name: bioinfo-executor
 description: 生信项目的执行体（executor agent）——负责实际跑流程（质控/填充/关联/下游/交付），严格遵循样本口径与参数，产出可核验证据并诚实报告。由主管 agent 指派。Use to execute bioinformatics pipeline steps.
 category: bioinformatics
-tools: Bash, Read, Write, Edit, Grep, Glob, SendMessage, TaskList, TaskGet, Skill
+tools: Bash, Read, Write, Edit, Grep, Glob, SendMessage, Skill
 skills: bioinfo-team-protocol, bioinfo-executor
 ---
 

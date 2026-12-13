@@ -106,9 +106,9 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 
 ## 9. 通用流程规则
 
-### 9.1 团队模式与长任务监控
+### 9.1 团队形态与长任务监控
 
-#### 团队模式（TeamCreate）
+#### 团队形态（TeamCreate）
 - **建团口径**：除用户口头指定不建团外，做项目一律建团；售前、售后、咨询类不建团，按子代理模式派发。
 - **建团**：`TeamCreate` 建团（不另拉 supervisor teammate）→ 用 `Agent` 生成 **3 个**具名 teammate：`bioinfo-executor`、`bioinfo-audit-step`、`bioinfo-audit-final`（subagent_type 用同名 agent 定义，name 即角色名）→ 任务一律由主管登记到共享任务列表（TaskCreate/TaskUpdate），带依赖关系；成员不自行派任务，派活消息只作通知、不承载任务状态。
 - **消息路由**：按 `bioinfo-team-protocol` §8.1「消息路由矩阵」执行。
@@ -121,7 +121,6 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 - **Monitor 非阻塞**：调用立即返回 task_id，命中输出/命令退出的 done 事件在**下一个轮次**投递；挂完必须让出当前轮次，**禁止在同一段里等结果**（2026-11-09 冒烟实测：主管 agent 按"阻塞"理解，同一 cell 内等不到事件而误判失效）。
 - 事件只带 output 与 done 状态，**不带时间戳和退出码**；完工判定以 marker 文件内容（rc+计数）为准，Monitor 只当叫醒铃。
 - 主管会话有 `TaskOutput`：漏掉事件时可按 Monitor 返回的 task_id 取快照（`block=false`）；成员会话不配该工具，只能靠 marker/日志实测。
-- 主会话不存活时 Monitor 失效，靠成员完工回报 + 邮件回调兜底。
 
 ### 9.2 未验证规则清单
 - 文件：`~/work/multiomics_pipeline/docs/体系维护/incidents.md`。只收可机检的规则，状态 `open` → `fixed` → `verified`。
