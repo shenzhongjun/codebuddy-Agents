@@ -1,6 +1,6 @@
 # GWAS 交付基准
 
-> 适用：GWAS 关联分析项目。主管核对交付完备性、终审对表、执行体整理交付态，均以本文件为准。
+> 适用：GWAS 关联分析项目。交付态结构、白名单、gene-based 基准以本文件为准。
 
 ## 目录名
 - 关联分析项目交付目录：`gwas_result/`
@@ -12,7 +12,6 @@
 
 ## 白名单
 - 不入交付：`*.log`、`.nosex`、中间 `bed/bim/fam`、索引文件。
-- 与同类历史项目交付目录逐项 diff，多与少都报。
 
 ## gene-based 基准（九件套）
 样张：`/home/zhouyj/work/genotype/BMSW20260417WXX1027-ASAMD-225例-GWAS分析-20260528/assoc/BMSW20260417WXX1027-ASAMD-225例-magma/`
