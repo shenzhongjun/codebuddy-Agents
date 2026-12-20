@@ -5,10 +5,11 @@
 
 ## 一、架构
 
-- **中转**：GitHub 私有仓库 `github.com/shenzhongjun/codebuddy-config`（branch: master）
+- **中转**：GitHub 公开仓库 `github.com/shenzhongjun/codebuddy-Agents`（branch: master；2026-12-20 由 `codebuddy-config` 改名并转为公开，旧地址靠 GitHub 重定向仍可访问）
 - 两台机器不在同一网络，GitHub 是唯一交汇点
 - **本仓库 = `~/.codebuddy` 本身**：git 工作区就是真实配置目录，无需软链
 - 白名单模式：`.gitignore` 默认 `/*` 忽略一切，仅放行明确列出的条目
+- ⚠️ **仓库已公开（2026-12-20 起）**：白名单外的会话转录、项目记忆、凭据、`traces/`、`file-history/` 等一律不得入库；以后在 `.gitignore` 新增放行条目（加 `!`）前，必须先确认内容不含密钥、token、内部地址等敏感信息
 
 ### 白名单内容（截至本文档更新）
 
@@ -135,7 +136,9 @@ source ~/.bashrc   # 然后重启 codebuddy 会话
 
 ```bash
 cd ~/.codebuddy
-git remote -v                 # 应指向 git@github.com:shenzhongjun/codebuddy-config.git
+git remote -v                 # 应指向 git@github.com:shenzhongjun/codebuddy-Agents.git
+                              # 若仍显示旧名 codebuddy-config，先执行：
+                              # git remote set-url origin git@github.com:shenzhongjun/codebuddy-Agents.git
 git config user.name          # zhouyj（repo-local）
 git status --short            # 看有无未提交改动
 echo "FULLPASS=$CODEBUDDY_IS_SANDBOX"   # 应输出 FULLPASS=1（本会话进程内），否则检查 ~/.bashrc
