@@ -10,7 +10,8 @@
 # agents/ 与 skills/ 已纳入主仓库（2026-12-02）；各机器用 git sparse-checkout 决定工作区显示哪些
 !/agents/
 !/skills/
-!/mcp.json
+# mcp.json 自 2026-12-21 起不同步：MCP 配置各机不同且可能含 token/凭据，各机本地维护
+# （已 git rm --cached 移出索引，工作区文件保留；公司机 pull 到该提交前须先备份，见 SYNC.md 踩坑 8）
 
 # 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护
 # （2026-11-09 起；此前曾放行 projects/home-zhouyj/memory/，已移除）

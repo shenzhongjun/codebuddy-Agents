@@ -16,13 +16,12 @@
 | 条目 | 说明 |
 |---|---|
 | `settings.json` | 用户级配置（权限、插件、statusLine 等） |
-| `mcp.json` | MCP 服务器配置 |
 | `statusline-command.sh` | 状态栏脚本（python3 解析 JSON，显示 路径/会话主题/ctx%；模型名由 CodeBuddy 新版自带，不重复显示） |
 | `sync.sh` | 双机同步便捷脚本（自动 commit + pull --rebase + push） |
 | `SYNC.md` | 本交接文档 |
 | `agents/`、`skills/` | 自定义子代理与技能；全量入库，各机器用 sparse-checkout 决定工作区显示哪些（见「按机稀疏检出」） |
 
-**明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据。
+**明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据、`mcp.json`（2026-12-21 起移出同步，各机本地维护，MCP 配置可能含 token）。
 
 > 记忆分工（2026-11-09 用户定规）：`CODEBUDDY.md` = 用户画像级全局记忆，两台机器同步；各目录的 `memory/` = 工作内容/项目级记忆，**不同步**，两机各自维护。
 
@@ -71,7 +70,7 @@ git sparse-checkout init --cone
 git sparse-checkout set skills/somatic-variant-verification
 ```
 
-cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings.json、mcp.json、sync.sh、statusline-command.sh、del-session.sh 等）由 cone 自动包含，不要写进 set；写了会报 `fatal: 'CODEBUDDY.md' is not a directory`（2026-12-02 公司机实测）。
+cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings.json、sync.sh、statusline-command.sh、del-session.sh 等）由 cone 自动包含，不要写进 set；写了会报 `fatal: 'CODEBUDDY.md' is not a directory`（2026-12-02 公司机实测）。
 
 改清单：`git sparse-checkout set <目录清单>`（整条覆盖，不是追加；必须一直带着 `skills/somatic-variant-verification`，漏了本机自己的 skill 会从工作区消失）。
 恢复全量：`git sparse-checkout disable`。
@@ -88,6 +87,7 @@ cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings
 5. **transcript 结构**：AI 会话标题在 `type:"ai-title"` 行的 `aiTitle` 字段（中文）；`type:"summary"` 行是内部续传摘要（英文），别搞混。statusline 已按此实现。
 6. **公司端首次部署**用的是 `git reset --hard origin/master`——只适用于该机器白名单内文件无自定义改动时；有本地改动先备份 `~/.codebuddy`。
 7. **`git rm --cached` 后用 pull --rebase 会真删工作区文件**（2026-11-09 公司机实证）：把文件移出索引的提交本身只删索引，但本机 rebase 重放该提交时 git 按"删除"执行，工作区文件一并消失（当时误以为 `--cached` 能一直保住文件，丢了 MEMORY.md 与一份记忆）。停跟踪前先把要保留的文件复制到目录外，合并完成后再放回；操作后必须 `ls` 复查，别只看 `git status`。
+8. **停止跟踪根目录配置文件的标准迁移顺序**（2026-12-21 `mcp.json` 移出同步时复核第 7 条机制）：`git rm --cached` 的删除提交被其他机器拉取时，git 按正常删除处理——目标机文件若无本地改动会被直接删除，若有本地改动则 rebase 撞 modify/delete 冲突。迁移步骤：① 操作机先把文件备份到仓库外；② 同一提交内完成 `.gitignore` 删除放行行 + `git rm --cached <文件>` + 本文档写明其他机器恢复步骤；③ **其他机器拉取前先备份该文件**，拉取后若文件消失就从备份恢复；恢复后它已是被忽略的纯本地文件，`sync.sh` 的 `git add -A` 不会再收录。公司机待执行：`cp ~/.codebuddy/mcp.json ~/mcp.json.company-backup-20261221` → `cd ~/.codebuddy && git pull --rebase` → `ls ~/.codebuddy/mcp.json || cp ~/mcp.json.company-backup-20261221 ~/.codebuddy/mcp.json`。
 
 ## 四、红线
 
