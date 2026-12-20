@@ -20,6 +20,7 @@
 | `sync.sh` | 双机同步便捷脚本（自动 commit + pull --rebase + push） |
 | `SYNC.md` | 本交接文档 |
 | `agents/`、`skills/` | 自定义子代理与技能；全量入库，各机器用 sparse-checkout 决定工作区显示哪些（见「按机稀疏检出」） |
+| `hooks/` | SessionStart hook 脚本（2026-12-21 纳入同步；此前只同步了 settings.json 里的 hook 注册、脚本没跟过去，公司机每会话报 `No such file or directory`）。hook 目录是**目录**，各机必须把它加进 sparse-checkout 清单才会出现在工作区 |
 
 **明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据、`mcp.json`（2026-12-21 起移出同步，各机本地维护，MCP 配置可能含 token）。
 
@@ -67,7 +68,7 @@ git sparse-checkout set \
 ```bash
 cd ~/.codebuddy
 git sparse-checkout init --cone
-git sparse-checkout set skills/somatic-variant-verification
+git sparse-checkout set hooks skills/somatic-variant-verification
 ```
 
 cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings.json、sync.sh、statusline-command.sh、del-session.sh 等）由 cone 自动包含，不要写进 set；写了会报 `fatal: 'CODEBUDDY.md' is not a directory`（2026-12-02 公司机实测）。
