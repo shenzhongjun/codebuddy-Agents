@@ -10,10 +10,11 @@
   ],
   "language": "简体中文",
   "autoUpdates": true,
-  "model": "deepseek-v4.1-flash",
+  "model": "glm-5.3-flash",
   "showTokensCounter": true,
   "promptSuggestionEnabled": false,
   "autoCompactWindow": 1000000,
+  "enableModelRequestedCompact": false,
   "permissions": {
     "defaultMode": "bypassPermissions",
     "allow": [
@@ -77,5 +78,6 @@
   "trustAll": true,
   "memory": {
     "autoMemoryEnabled": true
-  }
+  },
+  "reasoningEffort": "high"
 }
