@@ -20,8 +20,11 @@ from ..runtime.state import blocked_reasons, pending_questions
 from ..tools import reports
 from . import model_turn
 
-# 小结答复上限：比默认 1200 多给一点余量（推理 token 也算在这里面）
-REPORT_MAX_TOKENS = 1600
+# 小结答复上限：推理模型的思考 token 也吃这个额度，4000 才够写出正文
+REPORT_MAX_TOKENS = 4000
+# 兜底错误码：模型没给正文 / 正文被长度截断
+EMPTY_SUMMARY_CODE = "model:empty_summary"
+LENGTH_SUMMARY_CODE = "model:length_truncated"
 
 STATUS_CN = {"done": "通过", "running": "进行中", "blocked": "阻断", "rework": "回炉"}
 
@@ -97,22 +100,26 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     )
     if response.raise_kind:
         raise ModelRaised(response.raise_kind, response.raise_detail)
-    if not (response.text or "").strip():
-        # 空小结不写"已完成"：宁可报失败，也不让报告看起来收工了却什么都没说
-        raise ModelRaised(
-            "ModelError",
-            f"write_report 返回空正文（max_tokens={REPORT_MAX_TOKENS} 可能被推理 token 吃满）",
-        )
+
+    summary = (response.text or "").strip()
+    fallback_code = summary_fallback_code(response.text, response.finish_reason)
+    if fallback_code:
+        # 模型没给出可用正文：用 state 里的数字生成结构化摘要，并在报告里标明来源与错误码
+        summary = _framework_summary(state)
+        summary_source = f"框架生成摘要（模型未返回正文）｜错误码：{fallback_code}"
+    else:
+        summary_source = "模型"
 
     lines = [
         "# 工作报告：已完成",
         "",
         f"- 项目：{project.get('name', '')}（{project.get('type', '')}）",
         f"- 运行模式：{(state.get('run') or {}).get('mode', '')}｜provider：{(state.get('run') or {}).get('provider', '')}",
+        f"- 小结来源：{summary_source}",
         "",
         "## 小结",
         "",
-        response.text.strip() or "（模型没给小结）",
+        summary,
         "",
         "## 阶段",
         "",
@@ -152,7 +159,38 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "artifacts": [artifact],
         "model_calls": [call],
         "report_paths": {**(state.get("report_paths") or {}), "工作报告": rel_path},
+        # 兜底时留痕：退出码按真实情况算 1，不伪装成模型写完
+        "blockers": [fallback_code] if fallback_code else [],
     }
+
+
+def summary_fallback_code(text: str, finish_reason: str) -> str:
+    """判断小结要不要走框架兜底：空正文 → empty_summary；长度截断 → length_truncated。"""
+    if not (text or "").strip():
+        return EMPTY_SUMMARY_CODE
+    if (finish_reason or "") == "length":
+        return LENGTH_SUMMARY_CODE
+    return ""
+
+
+def _framework_summary(state: dict[str, Any]) -> str:
+    """用 state 里的数字拼一段结构化摘要（不编内容，只汇总已有事实）。"""
+    plan = state.get("plan") or {}
+    stages = plan.get("stages") or []
+    artifacts = state.get("artifacts") or []
+    logs = state.get("shell_log") or []
+    bad = [item for item in logs if item.get("exit_code") != 0]
+    pending = pending_questions(state)
+    finished = sum(1 for item in stages if item.get("stage_id"))
+    lines = [
+        f"- 阶段：共 {finished} 段，游标 {plan.get('cursor', 0)}/{finished}；"
+        f"阶段清单：{'、'.join(str(s.get('stage_id', '')) for s in stages) or '（无）'}",
+        f"- 产物：{len(artifacts)} 份；路径见下方「产物」表",
+        f"- 只读命令：{len(logs)} 条，非零退出 {len(bad)} 条",
+        f"- 待用户确认：{len(pending)} 条；清单见下方「待用户确认」",
+        "- 说明：本段摘要由框架从运行状态汇总，模型本次未返回可用正文。",
+    ]
+    return "\n".join(lines)
 
 
 def mark_blocked(state: dict[str, Any], ctx: Any) -> dict[str, Any]:

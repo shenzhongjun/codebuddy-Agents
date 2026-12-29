@@ -634,6 +634,9 @@ def cmd_resume(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     args.root = root
     args.type = project_type
+    if getattr(args, "redo_report", False):
+        # 重写报告必然覆盖同名文件；提前把 force 打开，别等节点写盘时才撞冲突
+        args.force = True
 
     try:
         ctx = _build_context(args, settings, mode="resume")

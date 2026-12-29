@@ -26,7 +26,7 @@ DEFAULT_TEMPERATURE = 0.2
 ERROR_BODY_CHARS = 300
 ENV_BUDGET = "BIOINFO_TEAM_LLM_BUDGET"
 DEFAULT_BUDGET = 6
-DEFAULT_MAX_TOKENS = 1200
+DEFAULT_MAX_TOKENS = 4000
 
 
 @dataclass
@@ -191,6 +191,7 @@ class OpenAICompatModel(ChatModel):
             tool_calls=[self._tool_call(item) for item in (message.get("tool_calls") or [])],
             provider=self.provider,
             model=str(data.get("model") or self.config.model),
+            finish_reason=str(choices[0].get("finish_reason") or ""),
             usage=usage,
         )
 

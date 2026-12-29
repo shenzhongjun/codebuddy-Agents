@@ -71,6 +71,7 @@ class ChatResponse:
     model: str = ""
     raise_kind: str = ""
     raise_detail: str = ""
+    finish_reason: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
 
     @property

@@ -35,6 +35,42 @@ class BriefTest(unittest.TestCase):
             assembler.assemble_brief("nope", "gwas", repo_root=REPO)
 
 
+class TokenBudgetTest(unittest.TestCase):
+    """答复上限写进代码：默认 4000、需求/计划 8000、报告 4000，且兜底错误码明确。"""
+
+    def test_defaults(self) -> None:
+        from bioinfo_team.models import openai_compat
+        from bioinfo_team.nodes import JSON_MAX_TOKENS, report
+
+        self.assertEqual(openai_compat.DEFAULT_MAX_TOKENS, 4000)
+        self.assertEqual(JSON_MAX_TOKENS, 8000)
+        self.assertEqual(report.REPORT_MAX_TOKENS, 4000)
+
+    def test_fallback_codes(self) -> None:
+        from bioinfo_team.nodes import report
+
+        self.assertEqual(report.summary_fallback_code("", "stop"), "model:empty_summary")
+        self.assertEqual(report.summary_fallback_code("   ", ""), "model:empty_summary")
+        self.assertEqual(report.summary_fallback_code("半句话", "length"), "model:length_truncated")
+        self.assertEqual(report.summary_fallback_code("正常小结", "stop"), "")
+
+    def test_framework_summary_uses_state_numbers(self) -> None:
+        from bioinfo_team.nodes import report
+
+        state = {
+            "plan": {"stages": [{"stage_id": "stage1"}, {"stage_id": "stage2"}], "cursor": 2},
+            "artifacts": [{"path": "reports/a.md"}, {"path": "reports/b.md"}],
+            "shell_log": [{"exit_code": 0}, {"exit_code": 1}],
+            "blockers": ["ambiguity:口径"],
+        }
+        text = report._framework_summary(state)
+        self.assertIn("共 2 段", text)
+        self.assertIn("2 份", text)
+        self.assertIn("非零退出 1 条", text)
+        self.assertIn("待用户确认：1 条", text)
+        self.assertIn("模型本次未返回可用正文", text)
+
+
 class FixedPlanRefsTest(unittest.TestCase):
     """固定执行体最多取 6 个参考文件（P1.6 从 3 提到 6）。"""
 

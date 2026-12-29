@@ -17,6 +17,9 @@ from ..runtime.state import ModelCall
 
 JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
+# 需求/计划要吐整段 JSON，推理模型也要 8000 才够（曾经不设上限拖到超时）
+JSON_MAX_TOKENS = 8000
+
 SLOT_ROLE = {
     "supervisor": "supervisor",
     "executor": "executor",
@@ -99,7 +102,9 @@ def model_json_turn(
     预算用完时适配器会抛 ModelError，这里不吞、不无限重试。
     """
     calls: list[ModelCall] = []
-    response, call = model_turn(ctx, node=node, slot=slot, view=view, brief=brief)
+    response, call = model_turn(
+        ctx, node=node, slot=slot, view=view, brief=brief, max_tokens=JSON_MAX_TOKENS
+    )
     calls.append(call)
     if response.raise_kind:
         raise ModelError(f"{response.raise_kind}: {response.raise_detail}")
@@ -118,6 +123,7 @@ def model_json_turn(
                 slot=slot,
                 view=view,
                 brief=brief,
+                max_tokens=JSON_MAX_TOKENS,
                 extra_messages=[
                     {"role": "assistant", "content": (response.text or "")[:2000]},
                     {"role": "user", "content": RETRY_HINT},
