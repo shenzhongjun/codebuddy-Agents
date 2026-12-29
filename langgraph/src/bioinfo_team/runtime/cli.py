@@ -671,6 +671,13 @@ def _print_status(data: dict) -> None:
     else:
         print("报告路径：（无）")
     print(f"artifacts：{data['artifacts']}｜model_calls：{data['model_calls']}")
+    history = data.get("blocker_history") or []
+    if history:
+        print("历史 blocker（已 resolved，不计入退出码）：")
+        for item in history:
+            mark = "已解决" if item.get("resolved") else "未解决"
+            print(f"  - {item.get('code')}｜{mark}｜{item.get('resolved_at') or '—'}"
+                  f"｜{item.get('resolved_reason') or '—'}")
     print(f"blockers：{data['blockers'] or '（无）'}")
     print(f"待确认：{data['pending_questions'] or '（无）'}")
     print(f"recursion_limit：{data['recursion_limit']}，已用 {data['recursion_used']}，余 {data['recursion_left']}")

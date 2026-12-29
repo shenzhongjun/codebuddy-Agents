@@ -24,6 +24,7 @@ from ..models.base import ModelConfigError, ModelError
 from ..prompts import assemble as assembler
 from ..tools import registry as tools_registry
 from . import checkpointer
+from . import state as state_mod
 from .state import (
     RECURSION_LIMIT,
     blocked_reasons,
@@ -427,6 +428,7 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
         "artifacts": len(values.get("artifacts") or []),
         "model_calls": len(values.get("model_calls") or []),
         "blockers": blocked_reasons(values),
+        "blocker_history": state_mod.blocker_history(values),
         "pending_questions": pending_questions(values),
         "blocked": is_blocked(values) if values else False,
         "recursion_limit": RECURSION_LIMIT,

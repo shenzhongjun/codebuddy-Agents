@@ -263,6 +263,8 @@ class ProjectState(TypedDict, total=False):
     model_calls: Annotated[list[ModelCall], operator.add]
     shell_log: Annotated[list[ShellLog], operator.add]
     blockers: Annotated[list[str], merge_unique_str]
+    # 已解决的 blocker 记录（{code,resolved,resolved_at,resolved_reason}）；旧存档没有这个键
+    blocker_history: list[dict[str, Any]]
     report_paths: dict[str, str]
     # 以下四格 P1 恒空不写，留给 P2/P3
     step_audits: list[StepAudit]
@@ -350,13 +352,66 @@ def check_state(state: dict) -> None:
         raise StateContractError("状态契约被破坏：" + "；".join(problems))
 
 
+def resolved_codes(state: dict) -> set[str]:
+    """已经在 blocker_history 里标为 resolved 的 code 集合。"""
+    return {
+        str(item.get("code"))
+        for item in (state.get("blocker_history") or [])
+        if isinstance(item, dict) and item.get("resolved")
+    }
+
+
 def blocked_reasons(state: dict) -> list[str]:
-    """真阻断项；`ambiguity:` 前缀是待确认项，不算阻断。"""
-    return [item for item in state.get("blockers", []) if not item.startswith("ambiguity:")]
+    """真阻断项；`ambiguity:` 前缀是待确认项，不算阻断；已 resolved 的 code 也不算。"""
+    done = resolved_codes(state)
+    return [
+        item for item in state.get("blockers", [])
+        if not item.startswith("ambiguity:") and item not in done
+    ]
 
 
 def pending_questions(state: dict) -> list[str]:
     return [item for item in state.get("blockers", []) if item.startswith("ambiguity:")]
+
+
+RESOLVABLE_MODEL_CODES = ("model:empty_summary", "model:length_truncated")
+
+
+def active_blockers(state: dict) -> list[str]:
+    """当前仍生效的 blocker（旧存档没有 blocker_history，这里天然兼容）。"""
+    return [str(item) for item in (state.get("blockers") or [])]
+
+
+def blocker_history(state: dict) -> list[dict]:
+    """已解决的 blocker 记录：{code, resolved, resolved_at, resolved_reason}。
+
+    旧存档没有这个键 → 返回空列表（缺省当作没有历史）。
+    """
+    out: list[dict] = []
+    for item in state.get("blocker_history") or []:
+        if isinstance(item, dict):
+            record = dict(item)
+            record.setdefault("resolved", False)
+            out.append(record)
+    return out
+
+
+def resolve_model_blockers(state: dict, now: str, reason: str) -> tuple[list[str], list[dict]]:
+    """把同节点残留的 model:* 兜底 blocker 标为 resolved（不删历史）。"""
+    history = blocker_history(state)
+    active: list[str] = []
+    for code in active_blockers(state):
+        if code in RESOLVABLE_MODEL_CODES:
+            history.append({
+                "code": code,
+                "node": "write_report",
+                "resolved": True,
+                "resolved_at": now,
+                "resolved_reason": reason,
+            })
+        else:
+            active.append(code)
+    return active, history
 
 
 def is_blocked(state: dict) -> bool:

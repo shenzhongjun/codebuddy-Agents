@@ -13,10 +13,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from datetime import datetime
+
 from ..models.base import ModelRaised
 from ..policy import paths as path_policy
 from ..runtime import projection
-from ..runtime.state import blocked_reasons, pending_questions
+from ..runtime.state import blocked_reasons, pending_questions, resolve_model_blockers
 from ..tools import reports
 from . import model_turn
 
@@ -155,12 +157,24 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         kind="报告",
         force=ctx.force,
     )
+    if fallback_code:
+        return {
+            "artifacts": [artifact],
+            "model_calls": [call],
+            "report_paths": {**(state.get("report_paths") or {}), "工作报告": rel_path},
+            # 兜底时留痕：退出码按真实情况算 1，不伪装成模型写完
+            "blockers": [fallback_code],
+        }
+
+    # 模型写成功：把同节点以前残留的兜底 blocker 标为 resolved（保留历史，不删除）
+    now = (state.get("run") or {}).get("fake_now") or datetime.now().isoformat(timespec="seconds")
+    active, history = resolve_model_blockers(state, now, "后续 write_report 成功覆盖")
     return {
         "artifacts": [artifact],
         "model_calls": [call],
         "report_paths": {**(state.get("report_paths") or {}), "工作报告": rel_path},
-        # 兜底时留痕：退出码按真实情况算 1，不伪装成模型写完
-        "blockers": [fallback_code] if fallback_code else [],
+        "blockers": active,
+        "blocker_history": history,
     }
 
 
