@@ -15,14 +15,13 @@
 
 | 条目 | 说明 |
 |---|---|
-| `settings.json` | 用户级配置（权限、插件、statusLine 等） |
 | `statusline-command.sh` | 状态栏脚本（python3 解析 JSON，显示 路径/会话主题/ctx%；模型名由 CodeBuddy 新版自带，不重复显示） |
 | `sync.sh` | 双机同步便捷脚本（自动 commit + pull --rebase + push） |
 | `SYNC.md` | 本交接文档 |
 | `agents/`、`skills/` | 自定义子代理与技能；全量入库，各机器用 sparse-checkout 决定工作区显示哪些（见「按机稀疏检出」） |
 | `hooks/` | SessionStart hook 脚本（2026-12-21 纳入同步；此前只同步了 settings.json 里的 hook 注册、脚本没跟过去，公司机每会话报 `No such file or directory`）。hook 目录是**目录**，各机必须把它加进 sparse-checkout 清单才会出现在工作区 |
 
-**明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据、`mcp.json`（2026-12-21 起移出同步，各机本地维护，MCP 配置可能含 token）。
+**明确不同步**：`projects/` 全部内容（会话转录 + **各启动目录的 memory/ 项目记忆**）、`traces/`、`logs/`、`history.jsonl`、`user-state.json`、`plugins/`、各项目的 `.codebuddy/`、登录凭据、`mcp.json`（2026-12-21 起移出同步，各机本地维护，MCP 配置可能含 token）、`settings.json`（2026-12-30 起用户要求移出同步，两机各自维护权限、插件、statusLine 等用户级配置；各机文件保留为纯本地文件，`sync.sh` 不会再收录）。
 
 > 记忆分工（2026-11-09 用户定规）：`CODEBUDDY.md` = 用户画像级全局记忆，两台机器同步；各目录的 `memory/` = 工作内容/项目级记忆，**不同步**，两机各自维护。
 
@@ -89,6 +88,7 @@ cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings
 6. **公司端首次部署**用的是 `git reset --hard origin/master`——只适用于该机器白名单内文件无自定义改动时；有本地改动先备份 `~/.codebuddy`。
 7. **`git rm --cached` 后用 pull --rebase 会真删工作区文件**（2026-11-09 公司机实证）：把文件移出索引的提交本身只删索引，但本机 rebase 重放该提交时 git 按"删除"执行，工作区文件一并消失（当时误以为 `--cached` 能一直保住文件，丢了 MEMORY.md 与一份记忆）。停跟踪前先把要保留的文件复制到目录外，合并完成后再放回；操作后必须 `ls` 复查，别只看 `git status`。
 8. **停止跟踪根目录配置文件的标准迁移顺序**（2026-12-21 `mcp.json` 移出同步时复核第 7 条机制）：`git rm --cached` 的删除提交被其他机器拉取时，git 按正常删除处理——目标机文件若无本地改动会被直接删除，若有本地改动则 rebase 撞 modify/delete 冲突。迁移步骤：① 操作机先把文件备份到仓库外；② 同一提交内完成 `.gitignore` 删除放行行 + `git rm --cached <文件>` + 本文档写明其他机器恢复步骤；③ **其他机器拉取前先备份该文件**，拉取后若文件消失就从备份恢复；恢复后它已是被忽略的纯本地文件，`sync.sh` 的 `git add -A` 不会再收录。公司机待执行：`cp ~/.codebuddy/mcp.json ~/mcp.json.company-backup-20261221` → `cd ~/.codebuddy && git pull --rebase` → `ls ~/.codebuddy/mcp.json || cp ~/mcp.json.company-backup-20261221 ~/.codebuddy/mcp.json`。
+9. **`settings.json` 移出同步（2026-12-30）**：用户要求停止同步，家里机已按踩坑 8 流程撤出（备份在 `~/settings.json.home-backup-20261230`）。**公司机拉取到该删除提交前须先备份自己的 settings.json**，步骤同踩坑 8 第 ③ 条：`cp ~/.codebuddy/settings.json ~/settings.json.company-backup-20261230` → `cd ~/.codebuddy && git pull --rebase` → `ls ~/.codebuddy/settings.json || cp ~/settings.json.company-backup-20261230 ~/.codebuddy/settings.json`。之后两机权限/deny/statusLine 配置各自独立，改动不再互通。
 
 ## 四、红线
 
@@ -103,9 +103,9 @@ cone 模式只接受目录，根目录文件（CODEBUDDY.md、SYNC.md、settings
 
 用户要求**零弹窗**运行 CodeBuddy，配置分三层，其中一层不随 git 同步，新机器需手动补：
 
-### 1. bypassPermissions（随 settings.json 同步）
+### 1. bypassPermissions（2026-12-30 起各机本地维护，不随 git 同步）
 
-`settings.json` 中 `"permissions": { "defaultMode": "bypassPermissions" }`，普通命令自动放行。
+`settings.json` 中 `"permissions": { "defaultMode": "bypassPermissions" }`，普通命令自动放行。settings.json 已移出同步白名单，新机器部署时此文件需手动配置。
 
 ### 2. full pass 环境变量（⚠️ 不随 git 同步，需手动配置）
 
@@ -118,7 +118,7 @@ source ~/.bashrc   # 然后重启 codebuddy 会话
 
 新机器部署时**必须执行这一步**，否则高危命令照样弹窗。生效标志：状态栏权限模式名变红。allow 列表只保留 `Bash(rm:*)`、`Bash(rmdir:*)` 兜底（防未 source bashrc 的环境），其余已清空——full pass 生效后 allow 全部多余。
 
-### 3. deny 防误删绊网（随 settings.json 同步，full pass 下唯一安全网）
+### 3. deny 防误删绊网（2026-12-30 起各机本地维护，不随 git 同步；full pass 下唯一安全网）
 
 约 25 条：`rm -rf /`、`~`、`~/*`、`/*`、`/mnt`、`/etc`、`/usr`、`/var`、`/home` 等灾难路径，`mkfs`、`sudo rm/mkfs/dd`。优先级最高，任何模式都拦。
 
