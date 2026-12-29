@@ -529,10 +529,13 @@ def _build_context(args: argparse.Namespace, settings: dict, *, mode: str):
         mode=mode,
         force=bool(getattr(args, "force", False)),
         crash_after=os.environ.get("BIOINFO_TEAM_CRASH_AFTER"),
+        refs_path=getattr(args, "refs", None),
     )
 
 
 def _report(result: runner.RunResult, as_json: bool) -> int:
+    budget = result.llm_budget
+    remaining = max(0, budget - len(result.llm_calls)) if budget else None
     if as_json:
         print(json.dumps(
             {
@@ -543,6 +546,9 @@ def _report(result: runner.RunResult, as_json: bool) -> int:
                 "report_paths": result.state.get("report_paths", {}),
                 "artifacts": len(result.state.get("artifacts") or []),
                 "blockers": [item for item in result.state.get("blockers", []) if not item.startswith("ambiguity:")],
+                "llm_calls": result.llm_calls,
+                "llm_budget": budget,
+                "llm_remaining": remaining,
             },
             ensure_ascii=False,
             indent=2,
@@ -556,6 +562,13 @@ def _report(result: runner.RunResult, as_json: bool) -> int:
             print(f"  {kind}: {path}")
         artifacts = result.state.get("artifacts") or []
         print(f"  artifacts: {len(artifacts)}")
+        if result.llm_calls:
+            print(f"  LLM 调用：{len(result.llm_calls)} 次（预算 {budget or '不限'}，余 {remaining}）")
+            for call in result.llm_calls:
+                print(f"    - {call['node']:<24} {call['status']:<12} "
+                      f"token={call.get('total_tokens')} 耗时={call['latency_s']}s")
+        elif result.llm_budget:
+            print(f"  LLM 调用：0 次（预算 {budget}）")
     return result.exit_code
 
 
@@ -827,6 +840,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--type", required=False, choices=PROJECT_TYPES, help="项目类型")
     run.add_argument("--provider", help="mock（P1 只支持 mock）")
     run.add_argument("--script", help="mock 剧本路径（默认取 BIOINFO_TEAM_MOCK_SCRIPT）")
+    run.add_argument("--refs", help="候选参考文件清单（每行一个相对项目根的路径），供真模型挑 baseline_refs")
     run.add_argument("--new-run", dest="new_run", action="store_true", help="另起一轮（thread_id 加 #n）")
     run.add_argument("--force", action="store_true", help="报告同名不同内容时允许覆盖")
     run.add_argument("--json", action="store_true", help="JSON 输出")
@@ -837,6 +851,7 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--type", choices=PROJECT_TYPES)
     resume.add_argument("--provider")
     resume.add_argument("--script")
+    resume.add_argument("--refs")
     resume.add_argument("--force", action="store_true")
     resume.add_argument("--json", action="store_true")
 

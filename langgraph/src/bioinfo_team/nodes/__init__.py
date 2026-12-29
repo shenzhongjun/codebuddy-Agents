@@ -73,3 +73,50 @@ def parse_json_block(text: str, node: str) -> Any:
         return json.loads(payload)
     except json.JSONDecodeError as exc:
         raise ModelError(f"节点 {node} 的响应不是合法 JSON：{exc.msg}（偏移 {exc.pos}）；不许靠猜补全") from exc
+
+
+RETRY_HINT = (
+    "上一次输出不是合法 JSON。请**只输出 JSON**，不要解释、不要 Markdown 代码围栏，"
+    "严格按 output_schema 的键名与层级。"
+)
+
+
+def model_json_turn(
+    ctx: Any,
+    *,
+    node: str,
+    slot: str,
+    view: dict[str, Any],
+    retries: int = 1,
+) -> tuple[Any, list[ModelCall]]:
+    """要一份 JSON：解析失败最多重试 `retries` 次（每次都是一次真实调用，计入预算）。
+
+    预算用完时适配器会抛 ModelError，这里不吞、不无限重试。
+    """
+    calls: list[ModelCall] = []
+    response, call = model_turn(ctx, node=node, slot=slot, view=view)
+    calls.append(call)
+    if response.raise_kind:
+        raise ModelError(f"{response.raise_kind}: {response.raise_detail}")
+
+    attempts = 1
+    while True:
+        try:
+            return parse_json_block(response.text, node), calls
+        except ModelError:
+            if attempts > retries:
+                raise
+            attempts += 1
+            response, call = model_turn(
+                ctx,
+                node=f"{node}:retry",
+                slot=slot,
+                view=view,
+                extra_messages=[
+                    {"role": "assistant", "content": (response.text or "")[:2000]},
+                    {"role": "user", "content": RETRY_HINT},
+                ],
+            )
+            calls.append(call)
+            if response.raise_kind:
+                raise ModelError(f"{response.raise_kind}: {response.raise_detail}")

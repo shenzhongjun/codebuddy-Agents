@@ -147,7 +147,7 @@ class MockModel(ChatModel):
         self.script = script
         self.model = f"mock:{script.name}"
         self.fake_now = fake_now
-        self.calls = 0
+        self.call_count = 0
         self._seen: dict[tuple, ChatResponse] = {}
 
     def chat(self, request: ChatRequest) -> ChatResponse:
@@ -163,6 +163,6 @@ class MockModel(ChatModel):
             raise_kind=entry.raise_kind,
             raise_detail=entry.raise_detail,
         )
-        self.calls += 1
+        self.call_count += 1
         self._seen[key] = response
         return response

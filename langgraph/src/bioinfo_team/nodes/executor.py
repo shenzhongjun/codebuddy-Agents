@@ -44,7 +44,114 @@ def _should_stop(rule: str) -> bool:
     return rule in STOP_RULES or rule.startswith(STOP_RULE_PREFIXES)
 
 
+def _render_fixed_report(
+    state: dict[str, Any],
+    stage: dict[str, Any],
+    results: list[tuple[str, Any]],
+) -> str:
+    project = state.get("project") or {}
+    runtime = state.get("stage_runtime") or {}
+    lines = [
+        f"# {stage.get('stage_id', '')}｜{stage.get('name', '')} 只读复核报告",
+        "",
+        f"- 项目：{project.get('name', '')}（{project.get('type', '')}）",
+        f"- 轮次：{runtime.get('round', 1)}",
+        "- 性质：**只读复核**。执行体跑的是固定命令清单，不执行任何流程脚本，不写 inputs/。",
+        "",
+        "## 命令与输出",
+        "",
+        "| 命令 | 退出码 | 前几行 |",
+        "| --- | --- | --- |",
+    ]
+    for cmd, result in results:
+        entry = result.data.get("shell_log") or {}
+        head = "；".join(entry.get("stdout_head") or [])[:200]
+        if not entry:
+            head = result.error or result.text
+        exit_code = entry.get("exit_code", "-")
+        lines.append(f"| `{cmd}` | {exit_code} | {head.replace('|', '/')} |")
+    lines.extend([
+        "",
+        "## 说明",
+        "",
+        "本报告只证明这些文件在读权限内、数字可以当场取到；不代表分析结果被复核通过。",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """真实项目只读试跑：固定命令清单（2 轮），完全不调用模型。"""
+    runtime = dict(state.get("stage_runtime") or {})
+    if runtime.get("status") == "blocked":
+        return {}
+
+    stage_id = str(runtime.get("stage_id", ""))
+    round_no = int(runtime.get("round", 1) or 1)
+    if runtime.get("status") == "rework":
+        round_no += 1
+    ctx.current_stage = stage_id
+
+    plan = state.get("plan") or {}
+    stage = next(
+        (item for item in (plan.get("stages") or []) if item.get("stage_id") == stage_id),
+        {"stage_id": stage_id, "name": "", "baseline_refs": []},
+    )
+    refs = [str(ref) for ref in (stage.get("baseline_refs") or [])][:3]
+
+    commands = ["pwd"] + [f"wc -l {ref}" for ref in refs] + [f"head -n 2 {ref}" for ref in refs[:2]]
+
+    shell_entries: list[dict[str, Any]] = []
+    results: list[tuple[str, Any]] = []
+    deviations: list[str] = []
+    steps: list[str] = []
+    for cmd in commands:
+        result = registry.execute("shell.run", {"cmd": cmd}, ctx, "executor")
+        results.append((cmd, result))
+        if "shell_log" in result.data:
+            shell_entries.append(result.data["shell_log"])
+        if not result.ok:
+            deviations.append(f"{cmd}:{result.rule}")
+        steps.append(f"只读 {cmd} → {result.digest()[:120]}")
+
+    content = _render_fixed_report(state, stage, results)
+    write = registry.execute("reports.write", {"content": content}, ctx, "executor")
+    artifacts = [write.data["artifact"]] if "artifact" in write.data else []
+    blockers: list[str] = []
+    if not write.ok:
+        deviations.append(f"reports.write:{write.rule}")
+        blockers.append(f"executor:report_failed:{write.rule}")
+    steps.append(f"写报告 → {write.digest()[:120]}")
+
+    claims = dict(state.get("executor_claims") or {})
+    claims[stage_id] = {
+        "abs_paths": [item["path"] for item in artifacts][:20],
+        "self_check": {
+            "steps": steps[:20],
+            "versions": {"pipeline": "readonly-fixed", "graph": ctx.graph_version},
+            "commands": [entry["cmd"] for entry in shell_entries][:20],
+            "deviations": deviations[:20],
+        },
+        "open_issues": blockers[:20],
+    }
+    return {
+        "stage_runtime": {
+            "stage_id": stage_id,
+            "round": round_no,
+            "status": "blocked" if blockers else "running",
+            "blockers": blockers,
+        },
+        "executor_claims": claims,
+        "artifacts": artifacts,
+        "shell_log": shell_entries,
+        "blockers": blockers,
+    }
+
+
 def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    if getattr(ctx, "executor_fixed", False):
+        return _fixed_plan(state, ctx)
+
     runtime = dict(state.get("stage_runtime") or {})
     if runtime.get("status") == "blocked":
         return {}

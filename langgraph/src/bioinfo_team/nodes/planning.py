@@ -16,7 +16,7 @@ from ..policy import paths as path_policy
 from ..runtime import projection
 from ..runtime.state import MAX_STAGES
 from ..tools import references, reports
-from . import model_turn, parse_json_block
+from . import model_json_turn
 
 
 def _stage_error(stage: dict[str, Any], root: str, index: int) -> list[str]:
@@ -52,16 +52,13 @@ def render_plan_doc(plan: dict[str, Any]) -> str:
 
 
 def plan_stages(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
-    response, call = model_turn(
+    data, calls = model_json_turn(
         ctx,
         node="plan_stages",
         slot="supervisor",
-        view=projection.plan_view(state),
+        view=projection.plan_view(state, getattr(ctx, "candidate_refs", None)),
+        retries=ctx.json_retries,
     )
-    if response.raise_kind:
-        raise ModelRaised(response.raise_kind, response.raise_detail)
-
-    data = parse_json_block(response.text, "plan_stages")
     raw_stages = data.get("stages") if isinstance(data, dict) else None
     if not isinstance(raw_stages, list):
         raise ModelRaised("ModelError", "plan_stages 的响应缺少 stages 列表")
@@ -92,7 +89,7 @@ def plan_stages(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             "plan": {"stages": stages, "cursor": 0},
             "stage_runtime": {"stage_id": "", "round": 0, "status": "blocked", "blockers": blockers},
             "blockers": blockers,
-            "model_calls": [call],
+            "model_calls": calls,
         }
 
     plan = {"stages": stages, "cursor": 0}
@@ -108,6 +105,6 @@ def plan_stages(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     return {
         "plan": plan,
         "artifacts": [artifact],
-        "model_calls": [call],
-        "report_paths": {"计划书": rel_path},
+        "model_calls": calls,
+        "report_paths": {**(state.get("report_paths") or {}), "计划书": rel_path},
     }

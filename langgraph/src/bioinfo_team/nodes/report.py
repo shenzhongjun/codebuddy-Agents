@@ -144,7 +144,7 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     return {
         "artifacts": [artifact],
         "model_calls": [call],
-        "report_paths": {"工作报告": rel_path},
+        "report_paths": {**(state.get("report_paths") or {}), "工作报告": rel_path},
     }
 
 
@@ -196,5 +196,5 @@ def mark_blocked(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     )
     return {
         "artifacts": [artifact],
-        "report_paths": {"工作报告": rel_path},
+        "report_paths": {**(state.get("report_paths") or {}), "工作报告": rel_path},
     }

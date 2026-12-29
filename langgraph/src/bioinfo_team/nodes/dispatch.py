@@ -70,7 +70,7 @@ def dispatch(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     return {
         "stage_runtime": {"stage_id": stage_id, "round": round_no, "status": "running", "blockers": []},
         "artifacts": [artifact],
-        "report_paths": {f"派活-{stage_id}": rel_path},
+        "report_paths": {**(state.get("report_paths") or {}), f"派活-{stage_id}": rel_path},
     }
 
 

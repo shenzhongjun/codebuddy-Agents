@@ -20,6 +20,39 @@ from .state import ProjectState
 
 AUDIT_BRIEF_KEYS = ("baseline_paths", "target_dir", "step_checklist", "project_type")
 
+# 真模型必须照这个形状回 JSON（P1.6）；键名与 state 字段一一对应，解析失败重试一次就停
+OUTPUT_SCHEMA_REQUIREMENT = {
+    "type": "object",
+    "required": ["items", "ambiguities"],
+    "items": {
+        "type": "array",
+        "min_items": 1,
+        "item": {"key": "str", "value": "str", "source": "用户决策|客户需求", "explicit": "bool"},
+    },
+    "ambiguities": {
+        "type": "array",
+        "item": {"item": "str", "why": "str", "options": ["str"]},
+    },
+}
+
+OUTPUT_SCHEMA_PLAN = {
+    "type": "object",
+    "required": ["stages"],
+    "stages": {
+        "type": "array",
+        "min_items": 1,
+        "max_items": 8,
+        "item": {
+            "stage_id": "str，形如 stage1（只允许小写字母数字下划线短横）",
+            "name": "str",
+            "baseline_refs": "array[str]，必须从 available_refs 里原样挑",
+            "script_paths": "array[str]，只读试跑阶段一律给空数组（不跑流程脚本）",
+            "expected_artifacts": "array[str]，形如 reports/<stage_id>.md",
+            "checklist": "array[str]，非空",
+        },
+    },
+}
+
 
 def render(view: dict[str, Any]) -> str:
     """把视图渲染成给模型看的文本：键排序 + 紧凑 JSON，保证字节稳定。"""
@@ -45,20 +78,24 @@ def requirement_view(state: ProjectState) -> dict[str, Any]:
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
         "inputs": _inputs(project.get("root", "")),
+        "output_schema": OUTPUT_SCHEMA_REQUIREMENT,
     }
 
 
-def plan_view(state: ProjectState) -> dict[str, Any]:
+def plan_view(state: ProjectState, refs: list[str] | None = None) -> dict[str, Any]:
     requirement = state.get("requirement") or {}
     project = state.get("project") or {}
+    available = list(refs or []) or _inputs(project.get("root", ""))
     return {
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
-        "inputs": _inputs(project.get("root", "")),
+        "inputs": available,
+        "available_refs": available,
         "requirement_items": requirement.get("items", []),
         "ambiguities": requirement.get("ambiguities", []),
         "max_stages": 8,
         "max_rework": 2,
+        "output_schema": OUTPUT_SCHEMA_PLAN,
     }
 
 

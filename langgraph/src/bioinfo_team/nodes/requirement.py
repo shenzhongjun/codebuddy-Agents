@@ -11,11 +11,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models.base import ModelError, ModelRaised
 from ..policy import paths as path_policy
 from ..runtime import projection
 from ..tools import reports
-from . import model_turn, parse_json_block
+from . import model_json_turn
 
 SOURCES = ("用户决策", "客户需求")
 
@@ -73,16 +72,14 @@ def render_requirement_doc(requirement: dict[str, Any]) -> str:
 
 
 def requirement_parse(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
-    response, call = model_turn(
+    data, calls = model_json_turn(
         ctx,
         node="requirement_parse",
         slot="supervisor",
         view=projection.requirement_view(state),
+        retries=ctx.json_retries,
     )
-    if response.raise_kind:
-        raise ModelRaised(response.raise_kind, response.raise_detail)
-
-    requirement = _normalize(parse_json_block(response.text, "requirement_parse"))
+    requirement = _normalize(data)
     rel_path = path_policy.REQUIREMENT_DOC
     artifact, _skipped = reports.write_text(
         ctx.project_root,
@@ -96,7 +93,7 @@ def requirement_parse(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     return {
         "requirement": requirement,
         "artifacts": [artifact],
-        "model_calls": [call],
+        "model_calls": calls,
         "blockers": ambiguities,
-        "report_paths": {"需求表": rel_path},
+        "report_paths": {**(state.get("report_paths") or {}), "需求表": rel_path},
     }

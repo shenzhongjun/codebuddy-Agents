@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,27 @@ class UsageError(RuntimeError):
     exit_code = 2
 
 
+def _load_refs(refs_path: str | Path | None, project_root: Path) -> list[str] | None:
+    """读候选参考文件清单（每行一个相对路径，# 开头为注释），并校验必须落在项目根内。"""
+    if not refs_path:
+        return None
+    path = Path(refs_path).expanduser()
+    if not path.is_file():
+        raise UsageError(f"参考清单不存在：{path}")
+    refs: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        item = line.strip()
+        if not item or item.startswith("#"):
+            continue
+        candidate = (project_root / item).resolve()
+        try:
+            candidate.relative_to(project_root)
+        except ValueError as exc:
+            raise UsageError(f"参考清单里的路径越出项目根：{item}") from exc
+        refs.append(item)
+    return refs
+
+
 @dataclass
 class RunContext:
     project_root: Path | None = None
@@ -55,6 +77,9 @@ class RunContext:
     force: bool = False
     crash_after: str | None = None
     current_stage: str = ""
+    candidate_refs: list[str] | None = None
+    executor_fixed: bool = False
+    json_retries: int = 1
     counters: dict[str, int] = field(default_factory=dict)
     _bundles: dict[str, Any] = field(default_factory=dict)
     _bound: bool = True
@@ -81,12 +106,19 @@ class RunContext:
         mode: str,
         force: bool,
         crash_after: str | None,
+        refs_path: str | Path | None = None,
+        executor_fixed: bool | None = None,
     ) -> "RunContext":
         root = Path(project_root).expanduser().resolve()
         if not root.is_dir():
             raise UsageError(f"项目根不存在或不是目录：{root}")
         resolved = model_registry.resolve_model(provider, script_path=script_path)
         model = resolved.build()  # mock 缺剧本/假钟、真 provider 缺 model/key 都在这里报
+        refs = _load_refs(refs_path, root)
+        fixed_env = os.environ.get("BIOINFO_TEAM_EXECUTOR_FIXED", "")
+        fixed = (resolved.provider != model_registry.MOCK_PROVIDER) if executor_fixed is None else bool(executor_fixed)
+        if fixed_env:
+            fixed = fixed_env not in ("0", "false", "no")
         return cls(
             project_root=root,
             project_name=project_name,
@@ -100,6 +132,8 @@ class RunContext:
             mode=mode,
             force=force,
             crash_after=crash_after,
+            candidate_refs=refs,
+            executor_fixed=fixed,
         )
 
     # ------------------------------------------------------------------ 断言
@@ -169,6 +203,19 @@ class RunResult:
     state: dict[str, Any] = field(default_factory=dict)
     blocked: bool = False
     message: str = ""
+    llm_calls: list[dict[str, Any]] = field(default_factory=list)
+    llm_budget: int = 0
+
+
+def _llm_calls(ctx: RunContext) -> list[dict[str, Any]]:
+    calls = getattr(ctx.model, "calls", None)
+    return list(calls) if isinstance(calls, list) else []
+
+
+def _attach_llm(ctx: RunContext, result: RunResult) -> RunResult:
+    result.llm_calls = _llm_calls(ctx)
+    result.llm_budget = int(getattr(ctx.model, "budget", 0) or 0)
+    return result
 
 
 def _config(thread_id: str) -> dict[str, Any]:
@@ -238,21 +285,22 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool) -> RunResult:
             else:
                 graph.invoke({"blockers": []}, config)
         except ModelConfigError as exc:
-            return RunResult(2, thread_id, message=str(exc))
+            return _attach_llm(ctx, RunResult(2, thread_id, message=str(exc)))
         except ModelError as exc:
-            return RunResult(1, thread_id, message=f"模型节点失败：{exc}")
+            return _attach_llm(ctx, RunResult(1, thread_id, message=f"模型节点失败：{exc}"))
         except Exception as exc:  # noqa: BLE001 - 递归超限、存档异常等都要变成可见失败
             name = type(exc).__name__
             if name == "GraphRecursionError":
-                return RunResult(
+                return _attach_llm(ctx, RunResult(
                     1,
                     thread_id,
                     message=f"递归步数超过上限 {RECURSION_LIMIT}（graph recursion_limit），已停在当前节点",
-                )
-            return RunResult(1, thread_id, message=f"{name}：{exc}")
+                ))
+            return _attach_llm(ctx, RunResult(1, thread_id, message=f"{name}：{exc}"))
 
         final = graph.get_state(config)
-        return _result_from_state(thread_id, dict(final.values or {}))
+        result = _result_from_state(thread_id, dict(final.values or {}))
+        return _attach_llm(ctx, result)
     except checkpointer.CheckpointError as exc:
         return RunResult(1, thread_id, message=str(exc))
     finally:

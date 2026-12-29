@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ REQUIRED_FIELDS = ("provider", "model", "base_url", "api_key")
 DEFAULT_TIMEOUT_S = 300
 DEFAULT_TEMPERATURE = 0.2
 ERROR_BODY_CHARS = 300
+ENV_BUDGET = "BIOINFO_TEAM_LLM_BUDGET"
+DEFAULT_BUDGET = 6
 
 
 @dataclass
@@ -88,6 +91,27 @@ class OpenAICompatModel(ChatModel):
         self.config = slot_config
         self.model = slot_config.model
         self.timeout = float(os.environ.get("BIOINFO_TEAM_HTTP_TIMEOUT", DEFAULT_TIMEOUT_S))
+        try:
+            self.budget = int(os.environ.get(ENV_BUDGET, DEFAULT_BUDGET))
+        except ValueError:
+            self.budget = DEFAULT_BUDGET
+        self.calls: list[dict] = []  # 每次调用一条：node / token / 耗时（不含 prompt 与正文）
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.budget - len(self.calls))
+
+    def _record(self, request: ChatRequest, status: str, latency: float, usage: dict, detail: str = "") -> None:
+        self.calls.append({
+            "node": request.node,
+            "slot": request.slot,
+            "model": self.config.model,
+            "status": status,
+            "latency_s": round(latency, 2),
+            "total_tokens": (usage or {}).get("total_tokens"),
+            "usage": usage or {},
+            "detail": detail[:200],
+        })
 
     # ------------------------------------------------------------------ 请求
 
@@ -104,6 +128,12 @@ class OpenAICompatModel(ChatModel):
         return payload
 
     def chat(self, request: ChatRequest) -> ChatResponse:
+        if self.remaining <= 0:
+            raise ModelError(
+                f"LLM 调用预算用完（上限 {self.budget} 次，已发 {len(self.calls)} 次）。"
+                f"按约定停下报告，不自动加额度、不自动重试。"
+            )
+        started = time.monotonic()
         body = json.dumps(self._payload(request), ensure_ascii=False).encode("utf-8")
         http_request = urllib.request.Request(
             self.config.base_url,
@@ -120,27 +150,34 @@ class OpenAICompatModel(ChatModel):
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:ERROR_BODY_CHARS].decode("utf-8", errors="replace")
+            self._record(request, "http_error", time.monotonic() - started, {}, f"HTTP {exc.code}")
             raise ModelError(f"模型端点返回 HTTP {exc.code}：{detail}".strip()) from exc
         except urllib.error.URLError as exc:
+            self._record(request, "network_error", time.monotonic() - started, {}, str(exc.reason))
             raise ModelError(f"连不上模型端点 {self.config.base_url}：{exc.reason}") from exc
         except TimeoutError as exc:
+            self._record(request, "timeout", time.monotonic() - started, {}, "timeout")
             raise ModelError(f"模型端点超时（{self.timeout}s）：{self.config.base_url}") from exc
 
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._record(request, "bad_json", time.monotonic() - started, {}, str(exc))
             raise ModelError(f"模型端点返回的不是合法 JSON：{exc}") from exc
 
         choices = data.get("choices") or []
         if not choices:
+            self._record(request, "no_choices", time.monotonic() - started, dict(data.get("usage") or {}), "无 choices")
             raise ModelError(f"模型端点没给 choices：{json.dumps(data, ensure_ascii=False)[:ERROR_BODY_CHARS]}")
         message = choices[0].get("message") or {}
+        usage = dict(data.get("usage") or {})
+        self._record(request, "ok", time.monotonic() - started, usage)
         return ChatResponse(
             text=str(message.get("content") or ""),
             tool_calls=[self._tool_call(item) for item in (message.get("tool_calls") or [])],
             provider=self.provider,
             model=str(data.get("model") or self.config.model),
-            usage=dict(data.get("usage") or {}),
+            usage=usage,
         )
 
     @staticmethod
