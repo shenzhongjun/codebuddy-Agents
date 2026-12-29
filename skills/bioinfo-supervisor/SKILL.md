@@ -76,7 +76,7 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 疑点：无 / 列出
 待你定：列项
 ```
-全部 subagent 完工后，把 reports/ 下各报告整合为**完整工作报告**落盘：
+收到终审报告且结论为「可交付」后，先整合落盘完整工作报告，再向用户汇报终审结论；工作报告未落盘不得汇报终审结论：
 `<项目目录>/reports/工作报告_<项目名>_<YYYYMMDD>.md`，结构：
 ```
 # 工作报告：<项目名>
@@ -112,11 +112,11 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 - **建团口径**：除用户口头指定不建团外，做项目一律建团；售前、售后、咨询类不建团，按子代理模式派发。
 - **建团**：`TeamCreate` 建团（不另拉 supervisor teammate）→ 用 `Agent` 生成 **3 个**具名 teammate：`bioinfo-executor`、`bioinfo-audit-step`、`bioinfo-audit-final`（subagent_type 用同名 agent 定义，name 即角色名）→ 任务一律由主管登记到共享任务列表（TaskCreate/TaskUpdate），带依赖关系；成员不自行派任务，派活消息只作通知、不承载任务状态。
 - **消息路由**：按 `bioinfo-team-protocol` §8.1「消息路由矩阵」执行。
-- **收工**：交付说明草稿 `工作报告_<项目名>_<YYYYMMDD>.md` 写完、reports/ 齐套后，**主动提醒用户收工**（列交付件清单与待验收事项，明确问「是否收工、解散团队」）；用户确认后才向成员发 `shutdown_request` 并 `TeamDelete`，未确认则团队保持在线，等返工或补充。收工前核对 squeue/ps，汇总中列明仍在跑的 jobid；天级任务按协议 §5 脱管投递，团队解散不连坐。
+- **收工**：交付说明草稿 `$PROJ/交付说明草稿.md` 写完、工作报告 `reports/工作报告_<项目名>_<YYYYMMDD>.md` 落盘、reports/ 齐套后，**主动提醒用户收工**（列交付件清单与待验收事项，明确问「是否收工、解散团队」）；用户确认后才向成员发 `shutdown_request` 并 `TeamDelete`，未确认则团队保持在线，等返工或补充。
 - **执行体失联后重派**：会话已死要续接，重派标准 subagent（`subagent_type: bioinfo-executor`），prompt 自包含——任务单 + 先读执行体落盘的 `workspace/notes/blocked_*.md`。**禁用 `Agent(resume=)`**：实测，resume 出来的角色是 general-purpose——人设和 skill 丢失，工具反而变成通用全集。
 
 #### 长任务监控（Monitor）
-- 主管派长任务时同时挂 Monitor，盯完工 marker（`workspace/markers/JOB_<jobid>_*_DONE_*.marker`）、日志尾部、squeue；触发即唤醒主管处理，**不建定时任务、不做后台轮询**。
+- 主管派长任务时同时挂 Monitor，盯完工 marker（`workspace/markers/JOB_<jobid>_*_DONE_*.marker`）、日志尾部、squeue；触发即唤醒主管处理。
 - marker 必须按当前链 jobid 精确匹配，防首投失败的旧 marker 误报（WXX1013 实测一次）。
 - **Monitor 非阻塞**：调用立即返回 task_id，命中输出/命令退出的 done 事件在**下一个轮次**投递；挂完必须让出当前轮次，**禁止在同一段里等结果**（2026-11-09 冒烟实测：主管 agent 按"阻塞"理解，同一 cell 内等不到事件而误判失效）。
 - 事件只带 output 与 done 状态，**不带时间戳和退出码**；完工判定以 marker 文件内容（rc+计数）为准，Monitor 只当叫醒铃。
@@ -131,6 +131,5 @@ description: 主管（调度助手）角色的操作手册——任务拆分模�
 
 ## 10. 红线
 - 拿不准就问，不马虎带过。
-- **主管不代跑常规流程步骤**：QC/关联/出图/后处理等**一切分析步骤**一律派 bioinfo-executor 执行，主管**也不代启动任何任务**。长任务启动方式见协议 §5。执行体回报「已启动」前必须实查作业真实在运行、日志有实质滚动；审核不核对进程/作业状态，只审阶段产物；主管只汇总上报。
-- **派活必约定完工检测（硬性）**：检测以主管侧为主、执行体回报为辅。三件套：① sbatch 命令末尾追加完工 marker `<项目>/workspace/markers/JOB_<jobid>_<步骤名>_DONE_<YYYYMMDD-HHMM>.marker`（首行 rc + 关键计数）；② 主管挂 Monitor 盯 marker/日志/squeue（见 §9.1）；③ 执行体完工回报。**不建任何定时任务、不做后台轮询**。
+- **派活必约定完工检测（硬性）**：检测以主管侧为主、执行体回报为辅。三件套：① sbatch 命令末尾追加完工 marker `<项目>/workspace/markers/JOB_<jobid>_<步骤名>_DONE_<YYYYMMDD-HHMM>.marker`（首行 rc + 关键计数）；② 主管挂 Monitor 盯 marker/日志/squeue（见 §9.1）；③ 执行体完工回报。
 - **"无影响"判断须历史实证**：对结果差异或异常声称"不影响结果"（含审核 agent 的说法，所有角色同等适用），必须附上历史同类项目路径 + 实际产物中的对照数字，才可采信、才可向用户转述；只给结论不附具体产物证据的，一律不采信。没有历史同类项目可对照的，走门禁上报用户，不得自行断定。
