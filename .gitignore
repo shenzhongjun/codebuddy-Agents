@@ -10,6 +10,12 @@
 !/agents/
 !/skills/
 !/hooks/
+# agents/sysops.md 与 skills/sysops/ 自 2026-12-30 起不同步：本机运维手册各机自己维护
+# skills/somatic-variant-verification/ 自 2026-12-30 起不同步：公司机业务 skill，各机本地维护
+# （均已 git rm --cached 移出索引；公司机 pull 到对应提交前须先备份 somatic，见 SYNC.md 踩坑 10）
+/agents/sysops.md
+/skills/sysops/
+/skills/somatic-variant-verification/
 # mcp.json 自 2026-12-21 起不同步：MCP 配置各机不同且可能含 token/凭据，各机本地维护
 # settings.json 自 2026-12-30 起不同步：用户要求停止同步，两机各自维护
 # （均已 git rm --cached 移出索引，工作区文件保留；公司机 pull 到对应提交前须先备份，见 SYNC.md 踩坑 8）
