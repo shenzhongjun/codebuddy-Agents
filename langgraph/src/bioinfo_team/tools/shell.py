@@ -57,7 +57,8 @@ def _entry(cmd: str, exit_code: int, stdout: str, root: Path) -> dict[str, Any]:
 
 
 def run(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
-    if profile.get("shell") != "allowlist":
+    mode = str(profile.get("shell", "") or "")
+    if mode not in ("allowlist", "readonly", "pilot"):
         entry = {
             "cmd": str(args.get("cmd", "")),
             "exit_code": -1,
@@ -75,7 +76,7 @@ def run(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
 
     cmd = str(args.get("cmd", "") or "").strip()
     root = Path(ctx.project_root).resolve()
-    decision = cmd_policy.check_shell(cmd, root)
+    decision = cmd_policy.check_shell(cmd, root, mode)
     if not decision.allowed:
         entry = {
             "cmd": cmd,

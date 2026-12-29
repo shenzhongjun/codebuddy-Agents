@@ -18,8 +18,20 @@ tools = ["fs.list", "fs.stat", "fs.read", "references.list"]
 [profiles.executor]
 label = "执行体"
 # shell 只读白名单（命令与参数规则见 policy/commands.py）
-shell = "allowlist"
+shell = "readonly"
 # 读只限项目目录：不许翻仓库外的东西
+read_scope = "project"
+write_dirs = ["reports", "workspace"]
+tools = ["fs.list", "fs.stat", "fs.read", "shell.run", "reports.write"]
+
+# 真实项目试点档（P1.5 起）：只读命令之外，另允许"跑项目里已存在的脚本"。
+# 依据 ~/.codebuddy/skills/bioinfo-executor/SKILL.md §1「禁止自写代码」与 §4「投递与完工检测」：
+#   - 允许：bash/sh/sbatch/python3/Rscript <项目内已存在的脚本>、squeue/sacct 查作业；
+#   - 一律拒绝：python -c、Rscript -e、heredoc（<<）、重定向、cat >、tee、sed -i、rm/mv。
+# 注意：本档位登记不等于授权——真跑管线仍需用户逐步放行（P3 门禁落地前人工确认）。
+[profiles.executor_pilot]
+label = "执行体（真实项目试点）"
+shell = "pilot"
 read_scope = "project"
 write_dirs = ["reports", "workspace"]
 tools = ["fs.list", "fs.stat", "fs.read", "shell.run", "reports.write"]

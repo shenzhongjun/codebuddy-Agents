@@ -1,11 +1,14 @@
 """shell 命令闸门：白名单 + 全局禁用符 + 路径不得越出项目根。
 
+两档（profile 的 `shell` 字段决定）：
+- `readonly` / `allowlist`：只允许只读命令（P1 mock 与只读复核用）；
+- `pilot`：在只读命令之外，另允许**执行项目内已存在的脚本**（`bash/sh/sbatch/python3/Rscript <项目内脚本>`），
+  但明令禁止自造代码：`python -c`、`Rscript -e`、heredoc（`<<`）、重定向、`cat >`、`tee`、`sed -i`、`rm/mv`。
+
 设计取舍（写进 docs/p1-acceptance.md 的已知局限）：
 - 这里只有"命令字符串"这一层检查，挡不住变量间接、旗标换序、相对路径变体；
 - 真正的安全边界是三条叠加：执行体拿不到自由拼命令的能力（工具档案受限）+ 写路径 jail
   （写只能走 tools/reports.py，不经过 shell）+ 一切拒绝都留 shell_log。
-
-返回 Decision 而不是抛异常：节点要把拒绝理由写进 shell_log(exit_code=-1) 并让流程看得见。
 """
 
 from __future__ import annotations
@@ -20,16 +23,21 @@ ALLOWLIST = frozenset({
     "md5sum", "sha256sum", "du", "file", "sort", "uniq", "cut", "awk", "sed", "cd",
 })
 
-# 任何位置出现即拒绝的字符/串（重定向、串联、命令替换、管道）
-DENY_TOKENS = (">", ">>", "<", ";", "&&", "||", "|", "$(", "`", "&>", "${")
+# pilot 档额外允许的首命令：只用于"跑项目里已有的脚本 / 看既有作业"，不是自由命令行
+PILOT_HEADS = frozenset({"bash", "sh", "sbatch", "squeue", "sacct", "python3", "Rscript", "nproc", "free", "df"})
+
+# 这些首命令必须带一个项目内已存在的脚本路径
+SCRIPT_HEADS = frozenset({"bash", "sh", "sbatch", "python3", "Rscript"})
+
+# 任何位置出现即拒绝的字符/串（重定向、串联、命令替换、管道、heredoc）
+DENY_TOKENS = (">", ">>", "<", ";", "&&", "||", "|", "$(", "`", "&>", "${", "<<")
 
 # 任何位置出现即拒绝的命令名（写/删/改权限/提权/起进程）
 DENY_COMMANDS = frozenset({
     "rm", "rmdir", "mv", "cp", "chmod", "chown", "ln", "dd", "mkfs", "mkswap",
     "sudo", "su", "kill", "pkill", "killall", "shutdown", "reboot", "truncate",
     "tee", "touch", "mkdir", "install", "rsync", "scp", "ssh", "curl", "wget",
-    "python", "python3", "perl", "ruby", "node", "bash", "sh", "zsh", "env",
-    "xargs", "eval", "exec", "source",
+    "perl", "ruby", "node", "zsh", "env", "xargs", "eval", "exec", "source",
 })
 
 # 会写盘或执行外部程序的 find/sort 旗标
@@ -37,6 +45,15 @@ DENY_FLAGS = frozenset({
     "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
     "-fprintf", "-fls", "-o", "--output",
 })
+
+# "自造代码"的三个旗标：-c（内联代码）、-e（内联表达式）、-m（模块）
+DENY_CODE_FLAGS = frozenset({"-c", "-e", "-m", "--eval", "--expr", "--command"})
+
+# 写文件类的 sed 用法
+DENY_SED_FLAGS = frozenset({"-i", "-i.bak", "--in-place"})
+
+PILOT_MODES = frozenset({"pilot"})
+READONLY_MODES = frozenset({"readonly", "allowlist", ""})
 
 
 @dataclass(frozen=True)
@@ -72,7 +89,15 @@ def _path_token_ok(token: str, root: Path) -> bool:
     return _inside(resolved, root)
 
 
-def check_shell(cmd: str, project_root: str | Path) -> Decision:
+def _resolve_script(token: str, root: Path) -> Path | None:
+    candidate = Path(token)
+    resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
+    if not _inside(resolved, root) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def check_shell(cmd: str, project_root: str | Path, mode: str = "allowlist") -> Decision:
     """判定一条命令能不能跑；只用一次 tokenize，不做猜词。"""
     root = Path(project_root).resolve()
     text = (cmd or "").strip()
@@ -83,7 +108,7 @@ def check_shell(cmd: str, project_root: str | Path) -> Decision:
 
     for token in DENY_TOKENS:
         if token in text:
-            return Decision(False, f"含禁用符号 {token!r}：重定向/串联/管道/命令替换一律拒绝", f"deny_token:{token}")
+            return Decision(False, f"含禁用符号 {token!r}：重定向/串联/管道/命令替换/heredoc 一律拒绝", f"deny_token:{token}")
 
     try:
         argv = shlex.split(text)
@@ -92,9 +117,10 @@ def check_shell(cmd: str, project_root: str | Path) -> Decision:
     if not argv:
         return Decision(False, "空命令", "empty")
 
+    pilot = mode in PILOT_MODES
     head = Path(argv[0]).name
-    if head not in ALLOWLIST:
-        return Decision(False, f"命令 {head!r} 不在只读白名单内", f"not_allowlisted:{head}")
+    if head not in ALLOWLIST and not (pilot and head in PILOT_HEADS):
+        return Decision(False, f"命令 {head!r} 不在只读白名单内（当前档位 {mode or 'readonly'}）", f"not_allowlisted:{head}")
 
     for token in argv[1:]:
         name = Path(token).name
@@ -104,6 +130,19 @@ def check_shell(cmd: str, project_root: str | Path) -> Decision:
             return Decision(False, f"旗标 {token} 会写盘或执行外部程序", f"deny_flag:{token}")
         if not _path_token_ok(token, root):
             return Decision(False, f"路径 {token!r} 越出项目根 {root}", f"path_outside_project:{token}")
+
+    if head in ("python3", "python", "Rscript") and any(flag in argv[1:] for flag in DENY_CODE_FLAGS):
+        return Decision(
+            False,
+            f"{head} 只允许跑项目里已存在的脚本，禁止 -c/-e/-m 内联代码（执行体不得自造代码）",
+            "deny_inline_code",
+        )
+
+    if head == "sed":
+        if any(flag in argv[1:] for flag in DENY_SED_FLAGS):
+            return Decision(False, "sed 不许就地改文件（-i）", "sed_in_place")
+        if "-n" not in argv[1:] and not pilot:
+            return Decision(False, "sed 只允许 -n（只打印，不改文件）", "sed_requires_n")
 
     if head == "cd":
         if len(argv) > 2:
@@ -116,7 +155,15 @@ def check_shell(cmd: str, project_root: str | Path) -> Decision:
             return Decision(True, cwd=str(resolved))
         return Decision(True, cwd=str(root))
 
-    if head == "sed" and "-n" not in argv[1:]:
-        return Decision(False, "sed 只允许 -n（只打印，不改文件）", "sed_requires_n")
+    if head in SCRIPT_HEADS:
+        targets = [token for token in argv[1:] if not token.startswith("-")]
+        if not targets:
+            return Decision(False, f"{head} 必须带一个项目内已存在的脚本路径", "script_missing")
+        if _resolve_script(targets[0], root) is None:
+            return Decision(
+                False,
+                f"{head} 只允许执行项目内已存在的脚本，{targets[0]!r} 不存在或越界",
+                "script_not_in_project",
+            )
 
     return Decision(True, cwd=str(root))

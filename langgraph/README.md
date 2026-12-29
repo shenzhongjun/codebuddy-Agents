@@ -40,9 +40,14 @@ bioinfo-team status --project demo               # 固定字段：游标/阶段/
 bioinfo-team status --all --json
 bioinfo-team resume --project demo               # 从存档继续（不重跑已完成阶段）
 bioinfo-team graph --mermaid                     # 真实主图
+
+# P1.5：真模型最小连通（只发一次 chat，不打印 prompt/正文）
+bioinfo-team model smoke
 ```
 
 mock 运行必须给假时钟：`BIOINFO_TEAM_FAKE_NOW=2026-12-30T00:00:00+08:00`（禁止读真实时钟）。
+真模型要填 `src/bioinfo_team/config/models.toml`（gitignored）与 `~/.config/bioinfo-team/secrets.toml`（600），
+缺任何一项都退出码 2，绝不回落 mock。
 
 崩溃注入（用于验收续跑）：`BIOINFO_TEAM_CRASH_AFTER=executor:stage2`，该节点返回后 `os._exit(9)`。
 
@@ -61,7 +66,7 @@ mock 运行必须给假时钟：`BIOINFO_TEAM_FAKE_NOW=2026-12-30T00:00:00+08:00
 | 手册根 | `settings.toml` 的 `paths.repo_root`（`~/.codebuddy`） | 覆盖顺序：`--repo` > `BIOINFO_TEAM_REPO` > settings |
 | 状态目录 | `~/work/team-state` | 覆盖顺序：`--state-dir` > `BIOINFO_TEAM_STATE_DIR` > settings；存档是 `<state_dir>/checkpoints.sqlite`（WAL） |
 | 装配清单 | 包内 `src/bioinfo_team/prompts/manifest.toml` | 裁剪只按小节标题白名单；每角色还登记 `tools_profile` |
-| 能力档案 | 包内 `src/bioinfo_team/policy/capabilities.toml` | 工具名与约束的唯一登记处（节点不列工具名） |
+| 能力档案 | 包内 `src/bioinfo_team/policy/capabilities.toml` | 工具名与约束的唯一登记处（节点不列工具名）；`executor` 只读档 + `executor_pilot`（真实项目试点：只能跑项目内已有脚本） |
 | 模型槽位 | `src/bioinfo_team/config/models.toml`（gitignored，可缺） | 缺就报缺哪一项，绝不回落 mock |
 | 凭据 | `~/.config/bioinfo-team/secrets.toml`（600） | 不入仓库、不入 state、不入 prompt、不入 trace |
 

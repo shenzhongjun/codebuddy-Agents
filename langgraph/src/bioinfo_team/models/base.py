@@ -70,6 +70,7 @@ class ChatResponse:
     model: str = ""
     raise_kind: str = ""
     raise_detail: str = ""
+    usage: dict[str, Any] = field(default_factory=dict)
 
     @property
     def response_sha256(self) -> str:

@@ -1,22 +1,28 @@
-"""真模型适配器（openai 兼容端点）——P1 只做配置校验，不写请求逻辑。
+"""真模型适配器（openai 兼容端点，标准库 urllib，不新增依赖）。
 
-为什么 P1 故意不实现 `chat()`：
-P1 的验收全是 mock 跑出来的；把"发请求"提前写进来，会让 B1–B9 的确定性验收混入外部变量。
-所以这里只做三件事：读配置、校验必填、显式抛 NotImplementedError。请求逻辑（标准库 urllib）
-在 P1.5 单独实现、单独提交。
+约定：
+- `base_url` 按**完整** `/chat/completions` 端点用，不在代码里再拼路径（换供应商只改配置）；
+- 只读配置、只发一次请求，不落 prompt/响应正文到磁盘、不打印；密钥只进请求头；
+- 失败一律抛 `ModelError`（退出码 1），配置缺失抛 `ModelConfigError`（退出码 2），不静默回落 mock。
 
-铁律 6：provider/model/base_url/key 任一缺失都抛 `ModelConfigError`（退出码 2），
-不允许悄悄回落到 mock。
+`chat()` 的返回值只带 `text` / `tool_calls` / `usage`；`response_sha256` 只吃前两者，
+所以 usage 波动不影响确定性验收。
 """
 
 from __future__ import annotations
 
+import json
 import os
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 
-from .base import ChatModel, ChatRequest, ChatResponse, ModelConfigError
+from .base import ChatModel, ChatRequest, ChatResponse, ModelConfigError, ModelError
 
 REQUIRED_FIELDS = ("provider", "model", "base_url", "api_key")
+DEFAULT_TIMEOUT_S = 300
+DEFAULT_TEMPERATURE = 0.2
+ERROR_BODY_CHARS = 300
 
 
 @dataclass
@@ -51,6 +57,29 @@ def validate(slot_config: SlotConfig, *, hint: str = "") -> None:
     raise ModelConfigError(message)
 
 
+def _tool_schema(tools: list[dict]) -> list[dict]:
+    """把工具档案转成 OpenAI tools 格式（参数一律字符串，够用且不容易编造）。"""
+    payload = []
+    for tool in tools or []:
+        params = tool.get("params") or {}
+        payload.append({
+            "type": "function",
+            "function": {
+                "name": tool.get("name", ""),
+                "description": tool.get("description", ""),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        key: {"type": "string", "description": str(desc)}
+                        for key, desc in params.items()
+                    },
+                    "additionalProperties": False,
+                },
+            },
+        })
+    return payload
+
+
 class OpenAICompatModel(ChatModel):
     provider = "openai_compat"
 
@@ -58,8 +87,70 @@ class OpenAICompatModel(ChatModel):
         validate(slot_config)
         self.config = slot_config
         self.model = slot_config.model
+        self.timeout = float(os.environ.get("BIOINFO_TEAM_HTTP_TIMEOUT", DEFAULT_TIMEOUT_S))
 
-    def chat(self, request: ChatRequest) -> ChatResponse:  # pragma: no cover - P1 不走这里
-        raise NotImplementedError(
-            "P1 只交付 mock 闭环：真模型请求逻辑在 P1.5 实现（标准库 urllib，按完整 /chat/completions 端点用）"
+    # ------------------------------------------------------------------ 请求
+
+    def _payload(self, request: ChatRequest) -> dict:
+        payload: dict = {
+            "model": self.config.model,
+            "messages": request.messages,
+            "temperature": DEFAULT_TEMPERATURE,
+            "stream": False,
+        }
+        if request.tools:
+            payload["tools"] = _tool_schema(request.tools)
+            payload["tool_choice"] = "auto"
+        return payload
+
+    def chat(self, request: ChatRequest) -> ChatResponse:
+        body = json.dumps(self._payload(request), ensure_ascii=False).encode("utf-8")
+        http_request = urllib.request.Request(
+            self.config.base_url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.config.api_key}",
+                "Accept": "application/json",
+            },
         )
+        try:
+            with urllib.request.urlopen(http_request, timeout=self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read()[:ERROR_BODY_CHARS].decode("utf-8", errors="replace")
+            raise ModelError(f"模型端点返回 HTTP {exc.code}：{detail}".strip()) from exc
+        except urllib.error.URLError as exc:
+            raise ModelError(f"连不上模型端点 {self.config.base_url}：{exc.reason}") from exc
+        except TimeoutError as exc:
+            raise ModelError(f"模型端点超时（{self.timeout}s）：{self.config.base_url}") from exc
+
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ModelError(f"模型端点返回的不是合法 JSON：{exc}") from exc
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise ModelError(f"模型端点没给 choices：{json.dumps(data, ensure_ascii=False)[:ERROR_BODY_CHARS]}")
+        message = choices[0].get("message") or {}
+        return ChatResponse(
+            text=str(message.get("content") or ""),
+            tool_calls=[self._tool_call(item) for item in (message.get("tool_calls") or [])],
+            provider=self.provider,
+            model=str(data.get("model") or self.config.model),
+            usage=dict(data.get("usage") or {}),
+        )
+
+    @staticmethod
+    def _tool_call(item: dict) -> dict:
+        function = item.get("function") or {}
+        raw_args = function.get("arguments")
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else (raw_args or {})
+        except json.JSONDecodeError:
+            args = {"_raw": str(raw_args)[:200]}
+        if not isinstance(args, dict):
+            args = {"_raw": str(args)[:200]}
+        return {"name": str(function.get("name", "")), "args": args}

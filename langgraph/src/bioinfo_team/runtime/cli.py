@@ -708,6 +708,64 @@ def cmd_status(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# --------------------------------------------------------------------------- model
+
+
+def cmd_model_smoke(args: argparse.Namespace) -> int:
+    """最小连通：只发一次 chat，输出状态/耗时/usage，绝不打印 prompt 与回复正文。"""
+    import time
+    from urllib.parse import urlsplit
+
+    from bioinfo_team.models.base import ChatRequest, ModelError
+
+    try:
+        resolved = model_registry.resolve_model(getattr(args, "provider", None))
+        if resolved.provider == model_registry.MOCK_PROVIDER:
+            print("[model smoke] mock 不做连通测试（mock 永不联网）", file=sys.stderr)
+            return EXIT_USAGE
+        model = resolved.build()
+    except ModelConfigError as exc:
+        print(f"[model smoke] {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    request = ChatRequest(
+        node="smoke",
+        slot="supervisor",
+        stage_id="",
+        round=0,
+        turn=1,
+        messages=[{"role": "user", "content": "只回复两个字：收到"}],
+    )
+    started = time.monotonic()
+    try:
+        response = model.chat(request)
+    except ModelError as exc:
+        elapsed = time.monotonic() - started
+        print(f"[model smoke] status=FAIL 耗时={elapsed:.2f}s 原因={exc}", file=sys.stderr)
+        return EXIT_FAIL
+    elapsed = time.monotonic() - started
+
+    host = urlsplit(getattr(model.config, "base_url", "")).netloc
+    usage = response.usage or {}
+    payload = {
+        "status": "OK",
+        "provider": response.provider,
+        "model": response.model,
+        "endpoint": host,
+        "latency_s": round(elapsed, 2),
+        "usage": usage,
+        "response_chars": len(response.text),
+        "tool_calls": len(response.tool_calls),
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"status=OK provider={payload['provider']} model={payload['model']} endpoint={host}")
+        print(f"耗时={payload['latency_s']}s 回复长度={payload['response_chars']} 字 工具调用={payload['tool_calls']} 次")
+        print(f"usage={json.dumps(usage, ensure_ascii=False) if usage else '（端点没给）'}")
+    return EXIT_OK
+
+
 # --------------------------------------------------------------------------- graph
 
 
@@ -790,6 +848,12 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("graph", help="输出图结构")
     g.add_argument("--mermaid", action="store_true", help="输出 mermaid 文本")
 
+    model = sub.add_parser("model", help="模型连通（P1.5）")
+    model_sub = model.add_subparsers(dest="model_command", required=True)
+    smoke = model_sub.add_parser("smoke", help="发一次 chat 看连通，不打印正文")
+    smoke.add_argument("--provider", help="覆盖 provider（默认取环境变量或 models.toml）")
+    smoke.add_argument("--json", action="store_true", help="JSON 输出")
+
     sub.add_parser("gate", help="P3 未实现")
 
     return parser
@@ -819,6 +883,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(args)
     if args.command == "graph":
         return cmd_graph(args)
+    if args.command == "model":
+        if args.model_command == "smoke":
+            return cmd_model_smoke(args)
     if args.command == "gate":
         return cmd_not_implemented(args)
     parser.error("未知命令")

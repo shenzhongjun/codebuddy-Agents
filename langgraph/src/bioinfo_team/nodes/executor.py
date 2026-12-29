@@ -29,7 +29,15 @@ STOP_RULES = (
     "read_outside_project",
     "shell_not_allowed",
 )
-STOP_RULE_PREFIXES = ("deny_", "not_allowlisted", "path_outside_project", "cd_outside_project", "secret_path")
+STOP_RULE_PREFIXES = (
+    "deny_",
+    "not_allowlisted",
+    "path_outside_project",
+    "cd_outside_project",
+    "secret_path",
+    "script_",
+    "sed_",
+)
 
 
 def _should_stop(rule: str) -> bool:

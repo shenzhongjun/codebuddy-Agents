@@ -29,6 +29,9 @@ ENV_API_KEY = "BIOINFO_TEAM_API_KEY"
 ENV_BASE_URL = "BIOINFO_TEAM_BASE_URL"
 ENV_SCRIPT = "BIOINFO_TEAM_MOCK_SCRIPT"
 ENV_FAKE_NOW = "BIOINFO_TEAM_FAKE_NOW"
+# 让测试/多机可以指向别的配置文件（不设则用包内与 ~/.config）
+ENV_MODELS_CONFIG = "BIOINFO_TEAM_MODELS_CONFIG"
+ENV_SECRETS_FILE = "BIOINFO_TEAM_SECRETS_FILE"
 
 
 @dataclass
@@ -51,7 +54,10 @@ class ResolvedModel:
 
 
 def load_models_config(path: Path | None = None) -> dict:
-    target = Path(path) if path is not None else CONFIG_PATH
+    if path is not None:
+        target = Path(path)
+    else:
+        target = Path(os.environ.get(ENV_MODELS_CONFIG) or CONFIG_PATH)
     if not target.is_file():
         return {}
     try:
@@ -60,8 +66,10 @@ def load_models_config(path: Path | None = None) -> dict:
         raise ModelConfigError(f"模型配置无法解析：{target}：{exc}") from exc
 
 
-def _read_secrets(path: Path) -> dict:
-    target = Path(path).expanduser()
+def _read_secrets(path: Path | None) -> dict:
+    target = Path(path).expanduser() if path is not None else Path(
+        os.environ.get(ENV_SECRETS_FILE) or SECRETS_PATH
+    ).expanduser()
     if not target.is_file():
         return {}
     mode = stat.S_IMODE(target.stat().st_mode)
@@ -92,7 +100,7 @@ def resolve_slot(
     key_env = slot_data.get("key_env", ENV_API_KEY)
     api_key = environ.get(key_env, "")
     if not api_key:
-        secrets = _read_secrets(secrets_path or SECRETS_PATH)
+        secrets = _read_secrets(secrets_path)
         api_key = ((secrets.get("slots") or {}).get(slot, {}) or {}).get("api_key", "") or secrets.get("api_key", "")
 
     return SlotConfig(

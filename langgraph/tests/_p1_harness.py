@@ -36,6 +36,8 @@ MANAGED_ENV = (
     "BIOINFO_TEAM_API_KEY",
     "BIOINFO_TEAM_BASE_URL",
     "BIOINFO_TEAM_CRASH_AFTER",
+    "BIOINFO_TEAM_MODELS_CONFIG",
+    "BIOINFO_TEAM_SECRETS_FILE",
 )
 
 
@@ -59,6 +61,7 @@ def env(**overrides):
 
 
 def standard_env(tmp_path: Path, script: str = "e2e.toml", **extra) -> dict:
+    """测试用环境：模型配置与密钥都指向不存在的临时路径，保证用例不碰本机真配置/真网络。"""
     base = {
         "BIOINFO_TEAM_REPO": str(REPO_ROOT),
         "BIOINFO_TEAM_STATE_DIR": str(tmp_path / "state"),
@@ -66,6 +69,8 @@ def standard_env(tmp_path: Path, script: str = "e2e.toml", **extra) -> dict:
         "BIOINFO_TEAM_FAKE_NOW": FAKE_NOW,
         "BIOINFO_TEAM_MOCK_SCRIPT": str(MOCK_DIR / script),
         "BIOINFO_TEAM_API_KEY": API_KEY_SENTINEL,
+        "BIOINFO_TEAM_MODELS_CONFIG": str(tmp_path / "no-models.toml"),
+        "BIOINFO_TEAM_SECRETS_FILE": str(tmp_path / "no-secrets.toml"),
     }
     base.update(extra)
     return base
