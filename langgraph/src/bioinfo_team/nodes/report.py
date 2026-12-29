@@ -20,6 +20,9 @@ from ..runtime.state import blocked_reasons, pending_questions
 from ..tools import reports
 from . import model_turn
 
+# 小结答复上限：比默认 1200 多给一点余量（推理 token 也算在这里面）
+REPORT_MAX_TOKENS = 1600
+
 STATUS_CN = {"done": "通过", "running": "进行中", "blocked": "阻断", "rework": "回炉"}
 
 
@@ -85,10 +88,21 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     project = state.get("project") or {}
     view = projection.report_view(state, pending_questions(state))
     response, call = model_turn(
-        ctx, node="write_report", slot="supervisor", view=view, brief="report"
+        ctx,
+        node="write_report",
+        slot="supervisor",
+        view=view,
+        brief="report",
+        max_tokens=REPORT_MAX_TOKENS,
     )
     if response.raise_kind:
         raise ModelRaised(response.raise_kind, response.raise_detail)
+    if not (response.text or "").strip():
+        # 空小结不写"已完成"：宁可报失败，也不让报告看起来收工了却什么都没说
+        raise ModelRaised(
+            "ModelError",
+            f"write_report 返回空正文（max_tokens={REPORT_MAX_TOKENS} 可能被推理 token 吃满）",
+        )
 
     lines = [
         "# 工作报告：已完成",

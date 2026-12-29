@@ -641,7 +641,9 @@ def cmd_resume(args: argparse.Namespace) -> int:
         print(f"[resume] {exc}", file=sys.stderr)
         return EXIT_USAGE
 
-    result = runner.execute(ctx, thread_id=thread_id, resume=True)
+    result = runner.execute(
+        ctx, thread_id=thread_id, resume=True, redo_report=bool(getattr(args, "redo_report", False))
+    )
     return _report(result, bool(args.json))
 
 
@@ -852,6 +854,11 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--provider")
     resume.add_argument("--script")
     resume.add_argument("--refs")
+    resume.add_argument(
+        "--redo-report",
+        action="store_true",
+        help="只重写收工报告（不重跑任何阶段）；用于补齐/修正 reports/工作报告.md",
+    )
     resume.add_argument("--force", action="store_true")
     resume.add_argument("--json", action="store_true")
 

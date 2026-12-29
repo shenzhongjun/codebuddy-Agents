@@ -26,6 +26,7 @@ DEFAULT_TEMPERATURE = 0.2
 ERROR_BODY_CHARS = 300
 ENV_BUDGET = "BIOINFO_TEAM_LLM_BUDGET"
 DEFAULT_BUDGET = 6
+DEFAULT_MAX_TOKENS = 1200
 
 
 @dataclass
@@ -125,11 +126,20 @@ class OpenAICompatModel(ChatModel):
         if request.tools:
             payload["tools"] = _tool_schema(request.tools)
             payload["tool_choice"] = "auto"
-        # 可选上限：只用于"要求短答复"的场景（P1.6 报告小结），不设就不发这个字段
-        max_tokens = os.environ.get("BIOINFO_TEAM_MAX_TOKENS")
-        if max_tokens:
-            payload["max_tokens"] = int(max_tokens)
+        payload["max_tokens"] = self._max_tokens(request)
         return payload
+
+    def _max_tokens(self, request: ChatRequest) -> int:
+        """答复上限：请求自带 > 环境变量 BIOINFO_TEAM_MAX_TOKENS > 默认 1200。
+
+        P1.6 实测：不设上限时，端点能把请求拖到 10 分钟以上直接超时；加上限后 11 秒返回。
+        """
+        if request.max_tokens:
+            return int(request.max_tokens)
+        override = os.environ.get("BIOINFO_TEAM_MAX_TOKENS")
+        if override:
+            return int(override)
+        return DEFAULT_MAX_TOKENS
 
     def chat(self, request: ChatRequest) -> ChatResponse:
         if self.remaining <= 0:

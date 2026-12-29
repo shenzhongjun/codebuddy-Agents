@@ -259,8 +259,12 @@ def is_finished(values: dict[str, Any] | None) -> bool:
     return "工作报告" in ((values or {}).get("report_paths") or {})
 
 
-def execute(ctx: RunContext, *, thread_id: str, resume: bool) -> RunResult:
-    """跑（或续跑）主图。所有失败都转成明确退出码，不吞异常。"""
+def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool = False) -> RunResult:
+    """跑（或续跑）主图。所有失败都转成明确退出码，不吞异常。
+
+    `redo_report=True`：只重写收工报告（把 `report_paths["工作报告"]` 摘掉再续跑），
+    不重跑任何阶段——P1.6 只补小结用。
+    """
     try:
         store = checkpointer.open_store(ctx.state_dir)
     except checkpointer.CheckpointError as exc:
@@ -276,7 +280,14 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool) -> RunResult:
         if resume:
             if not has_state:
                 return RunResult(2, thread_id, message=f"thread {thread_id} 没有存档，无法续跑；先跑 run")
-            if finished:
+            if finished and redo_report:
+                # 只把"工作报告"这条记录摘掉，让路由器重新走到 write_report；阶段游标不动
+                paths = dict((snapshot.values or {}).get("report_paths") or {})
+                paths.pop("工作报告", None)
+                # as_node 用 next_stage：它的条件边会重新判成 write_report，于是只重跑这一格
+                graph.update_state(config, {"report_paths": paths}, as_node="next_stage")
+                ctx.force = True
+            elif finished:
                 return _result_from_state(
                     thread_id, dict(snapshot.values), message="该 thread 已经跑完，无需续跑（要重跑请 --new-run）"
                 )

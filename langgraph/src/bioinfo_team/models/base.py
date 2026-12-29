@@ -50,6 +50,7 @@ class ChatRequest:
     turn: int
     messages: list[dict[str, str]]
     tools: list[dict[str, Any]] = field(default_factory=list)
+    max_tokens: int | None = None
 
     @property
     def prompt_hash(self) -> str:

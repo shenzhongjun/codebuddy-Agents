@@ -37,6 +37,7 @@ def model_turn(
     tools: list[dict[str, Any]] | None = None,
     extra_messages: list[dict[str, str]] | None = None,
     brief: str | None = None,
+    max_tokens: int | None = None,
 ) -> tuple[ChatResponse, ModelCall]:
     system_content = ctx.system_prompt_brief(brief) if brief else ctx.system_prompt(SLOT_ROLE[slot])
     messages: list[dict[str, str]] = [
@@ -53,6 +54,7 @@ def model_turn(
         turn=turn,
         messages=messages,
         tools=tools or [],
+        max_tokens=max_tokens,
     )
     response = ctx.model.chat(request)
     call: ModelCall = {
