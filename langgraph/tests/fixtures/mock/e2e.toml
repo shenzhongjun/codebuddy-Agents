@@ -89,6 +89,36 @@ stage = "stage3"
 turn = 3
 text = "stage3 完成"
 
+# ---------------------------------------------------------------- 逐步审核（三个阶段都通过；P2 起必跑）
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-gwas.tsv → fs.stat 有大小与 sha256"]}'''
+
+# ---------------------------------------------------------------- 终审
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable/d1.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单与需求矩阵已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["deliverable/d1.tsv → 与参考交付清单一致"]}'''
+
 [[responses]]
 node = "write_report"
 text = "三个阶段按计划跑完，产物与检查单一致（mock 小结）。"

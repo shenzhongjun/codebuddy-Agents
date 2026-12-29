@@ -51,8 +51,14 @@ class DeterminismCase(unittest.TestCase):
             seq_a = [call["response_sha256"] for call in state_a["model_calls"]]
             seq_b = [call["response_sha256"] for call in state_b["model_calls"]]
             self.assertEqual(seq_a, seq_b, "响应哈希序列不一致")
-            self.assertEqual(len(seq_a), 13, "需求 1 + 计划 1 + 执行体 10（3 阶段）+ 报告 1 = 13 次调用")
-            self.assertEqual(len(set(seq_a)), len(seq_a), "同一次运行里响应不该重复到撞车")
+            # 主图 13 次（需求 1 + 计划 1 + 执行体 10 + 报告 1）+ 审核汇总 4 条（3 轮逐步 + 1 轮终审）
+            self.assertEqual(len(seq_a), 17, "P2 起 state.model_calls 应当是 17 条（审核子图只回汇总条）")
+            audit_calls = [call for call in state_a["model_calls"] if call["node"].startswith("audit:")]
+            self.assertEqual(len(audit_calls), 4, "审核台账里要有 audit:<family> 的汇总调用记录")
+            self.assertTrue(all(call["slot"] in ("audit-step", "audit-final") for call in audit_calls))
+            # 审核结论在三个阶段上文本相同（都是"通过"），所以这里按 prompt_hash 查撞车
+            keys = [(call["node"], call["prompt_hash"]) for call in state_a["model_calls"]]
+            self.assertEqual(len(set(keys)), len(keys), "同一次运行里 (node, prompt_hash) 不该重复")
 
     def test_reports_have_no_clock_or_random(self) -> None:
         with H.tmpdir() as tmp:

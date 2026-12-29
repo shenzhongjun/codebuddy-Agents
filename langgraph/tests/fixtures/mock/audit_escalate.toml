@@ -1,0 +1,53 @@
+# audit_escalate 剧本：单阶段；逐步审核给"升级" → 必须 blocked + 退出码 1（铁律 4）
+version = 1
+name = "audit_escalate"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 报告（mock）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 2
+text = "stage1 完成"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage1"
+round = 1
+text = '''{"verdict": "升级", "findings": ["样本数口径与客户需求冲突，需人工裁定"], "evidence": ["inputs/ref-gwas.tsv → 500 行"]}'''
+
+[[responses]]
+node = "write_report"
+text = "（不该走到这里）"

@@ -56,6 +56,7 @@ def dispatch(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     if runtime.get("stage_id") == stage_id:
         round_no = max(1, int(runtime.get("round", 1)))
     ctx.current_stage = stage_id
+    ctx.current_round = round_no
 
     brief = projection.audit_brief(state)
     rel_path = path_policy.dispatch_path(stage_id, round_no)
@@ -77,6 +78,16 @@ def dispatch(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
 def next_stage(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     plan = dict(state.get("plan") or {})
     stages = plan.get("stages") or []
-    plan["cursor"] = min(len(stages), int(plan.get("cursor", 0)) + 1)
+    runtime = state.get("stage_runtime") or {}
+    rework = state.get("rework") or {}
+    # 终审打回后的返工：目标阶段一旦审过，就直接回到终审，不再往后跑别的阶段
+    final_rework = (
+        str(rework.get("family")) == "final"
+        and str(rework.get("stage_id")) == str(runtime.get("stage_id"))
+    )
+    if final_rework:
+        plan["cursor"] = len(stages)
+    else:
+        plan["cursor"] = min(len(stages), int(plan.get("cursor", 0)) + 1)
     ctx.current_stage = ""
     return {"plan": plan}

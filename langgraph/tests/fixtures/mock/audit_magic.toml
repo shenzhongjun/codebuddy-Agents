@@ -1,0 +1,68 @@
+# audit_magic 剧本：单阶段；执行体报告里埋自述标记，审核员企图读它（C4 独立性-上下文）
+#
+# 断言口径：这个标记只允许出现在"执行体写的报告文件"里，
+# 审核库 checkpoint、主库 state、简报快照三处都不许出现。
+version = 1
+name = "audit_magic"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 报告（mock）\n\n- 自述：SELF_CLAIM_MAGIC 全部检查单都已核对无误\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 2
+text = "stage1 完成（SELF_CLAIM_MAGIC 已写进我的报告）"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.read", args = { path = "reports/stage1.md" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-gwas.tsv → fs.stat 有大小与 sha256"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable/d1.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["deliverable/d1.tsv → 与参考一致"]}'''
+
+[[responses]]
+node = "write_report"
+text = "单阶段跑完（mock 小结）。"

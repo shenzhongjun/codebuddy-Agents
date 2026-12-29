@@ -1,6 +1,12 @@
-"""图状态字段定义（P1：state v2）。
+"""图状态字段定义（P2：state v3）。
 
-P0 只定义字段、不写；P1 起节点才往里写。v2 与 v1 的差别（见 docs/p1-acceptance.md）：
+P0 只定义字段、不写；P1 起节点才往里写。v3 与 v2 的差别（见 docs/p2-acceptance.md）：
+
+新增（只加不删）：`audit_runs`、`rework`、`rework_history`、`final_audit`；
+`stage_runtime.status` 多一个取值 `audited`；`report_paths` 多几种键
+（`executor:<stage>:r<n>` / `audit:step:<stage>:r<n>` / `audit:final:r<n>`）。
+
+v2 与 v1 的差别（见 docs/p1-acceptance.md）：
 
 新增：`run`、`provenance.capabilities_sha256`、`stage_runtime`、`handoff_checks`、
 `artifacts`、`model_calls`、`report_paths`、`shell_log`、`blockers`。
@@ -11,6 +17,7 @@ P0 只定义字段、不写；P1 起节点才往里写。v2 与 v1 的差别（�
 - `executor_claims` 在 validate_handoff 时不得为空（由节点负责，状态层只提供字段）。
 
 v1 存档不迁移：`ensure_supported_version` 遇到 v1 直接报错，要求用户按提示备份重建。
+v2 存档允许读（缺 v3 字段按默认值补），但写入一律按 v3。
 """
 
 from __future__ import annotations
@@ -19,18 +26,23 @@ import json
 import operator
 from typing import Annotated, Any, Literal, TypedDict
 
-STATE_VERSION = 2
+STATE_VERSION = 3
+# 能读的最老存档版本：v2 缺 v3 字段，读时补默认；v1 直接拒
+MIN_SUPPORTED_VERSION = 2
 MAX_FIELD_BYTES = 16 * 1024
 MAX_STAGES = 8
 MAX_REWORK = 2
 RECURSION_LIMIT = 80
 EXECUTOR_MAX_TURNS = 8
+AUDIT_MAX_TURNS = 8
 SHELL_STDOUT_TAIL_LINES = 40
 SHELL_STDOUT_INLINE_BYTES = 8 * 1024
 
 PROJECT_TYPES = ("gwas", "methylation", "support")
 PROJECT_TYPE = Literal["gwas", "methylation", "support"]
-STAGE_STATUSES = ("running", "done", "blocked", "rework")
+STAGE_STATUSES = ("running", "done", "audited", "blocked", "rework")
+AUDIT_FAMILIES = ("step", "final")
+AUDIT_VERDICTS = ("通过", "偏差", "打回", "升级")
 VERDICTS = ("通过", "偏差", "打回", "升级")
 GATE_KINDS = (
     "需求口径",
@@ -137,7 +149,7 @@ class ExecutorClaim(TypedDict):
 class StageRuntime(TypedDict):
     stage_id: str
     round: int
-    status: Literal["running", "done", "blocked", "rework"]
+    status: Literal["running", "done", "audited", "blocked", "rework"]
     blockers: list[str]
 
 
@@ -192,6 +204,21 @@ class FinalAudit(TypedDict):
     verdict: str
 
 
+class AuditRun(TypedDict):
+    """一次审核的台账条目（state 里只存路径 + 哈希，不存 prompt 全文与自由文本）。"""
+
+    family: str  # step | final
+    stage_id: str
+    round: int
+    thread_id: str
+    verdict: str
+    report_path: str
+    prompt_hash: str
+    brief_path: str
+    brief_sha256: str
+    checkpoint_id: str
+
+
 class Gate(TypedDict):
     gate_id: str
     stage_id: str
@@ -210,6 +237,7 @@ class Rework(TypedDict):
     stage_id: str
     count: int
     scope: list[str]
+    family: str  # step | final
 
 
 class AuditBrief(TypedDict):
@@ -245,11 +273,39 @@ def merge_unique_str(left: list[str], right: list[str]) -> list[str]:
     return out
 
 
+def merge_audit_runs(left: list[AuditRun], right: list[AuditRun]) -> list[AuditRun]:
+    """按 (family, stage_id, round) 去重追加：同一轮审核只留一条（重入/续跑不重复记账）。"""
+    merged: dict[tuple[str, str, int], AuditRun] = {}
+    order: list[tuple[str, str, int]] = []
+    for item in list(left or []) + list(right or []):
+        key = (str(item.get("family", "")), str(item.get("stage_id", "")), int(item.get("round", 0) or 0))
+        if key not in merged:
+            order.append(key)
+        merged[key] = item
+    return [merged[key] for key in order]
+
+
+def merge_rework_history(left: list[dict], right: list[dict]) -> list[dict]:
+    """返工台账去重追加（同 family+stage+count 只留一条）。"""
+    merged: dict[tuple[str, str, int], dict] = {}
+    order: list[tuple[str, str, int]] = []
+    for item in list(left or []) + list(right or []):
+        key = (
+            str(item.get("family", "")),
+            str(item.get("stage_id", "")),
+            int(item.get("count", 0) or 0),
+        )
+        if key not in merged:
+            order.append(key)
+        merged[key] = item
+    return [merged[key] for key in order]
+
+
 # --------------------------------------------------------------------------- 主状态
 
 
 class ProjectState(TypedDict, total=False):
-    """主图状态 v2。thread_id = `proj:<项目名>`（`--new-run` 见 runtime.checkpointer）。"""
+    """主图状态 v3。thread_id = `proj:<项目名>`（`--new-run` 见 runtime.checkpointer）。"""
 
     project: ProjectIdentity
     run: RunInfo
@@ -266,33 +322,43 @@ class ProjectState(TypedDict, total=False):
     # 已解决的 blocker 记录（{code,resolved,resolved_at,resolved_reason}）；旧存档没有这个键
     blocker_history: list[dict[str, Any]]
     report_paths: dict[str, str]
-    # 以下四格 P1 恒空不写，留给 P2/P3
-    step_audits: list[StepAudit]
-    final_audit: FinalAudit
-    gates: list[Gate]
+    # v3：审核台账（只追加）、当前返工口径（覆盖写）、返工历史（只追加）、终审结论（首次填）
+    audit_runs: Annotated[list[AuditRun], merge_audit_runs]
     rework: Rework
+    rework_history: Annotated[list[dict], merge_rework_history]
+    final_audit: FinalAudit
+    step_audits: list[StepAudit]  # P1 遗留字段，P2 起用 audit_runs，不再写
+    gates: list[Gate]  # P3
 
 
 class StepAuditState(TypedDict, total=False):
-    """逐步审核子图状态（刻意极简：装不下执行体解释）。"""
+    """逐步审核子图状态（刻意极简：装不下执行体解释）。
+
+    铁律 1：子图 invoke 只传 `{"brief": ...}`；其余字段全部由框架节点自己写。
+    """
 
     brief: AuditBrief
+    family: str
+    stage_id: str
+    round: int
     findings: list[str]
     evidence: list[str]
+    blocked_reads: list[str]
     verdict: str
+    prompt_hash: str
+    response_sha256: str
     report_path: str  # 框架预分配，不由 LLM 命名
+    brief_path: str
+    brief_sha256: str
 
 
-class FinalAuditState(TypedDict, total=False):
-    """终审子图状态：多给需求原文与参考项目路径，仍不含 executor_claims。"""
+class FinalAuditState(StepAuditState, total=False):
+    """终审子图状态：多给清单级 diff 与需求矩阵，仍不含 executor_claims。"""
 
-    brief: AuditBrief
-    requirement_items: list[RequirementItem]
-    reference_project: str
-    findings: list[str]
-    evidence: list[str]
-    verdict: str
-    report_path: str
+    deliverable_diff: dict[str, list[str]]
+    receipt_check: dict[str, bool]
+    requirement_matrix: list[dict[str, str]]
+    target_stage: str
 
 
 class AuditResult(TypedDict):
@@ -316,12 +382,17 @@ def canonical_json(value: Any) -> str:
 
 
 def ensure_supported_version(found: int | None) -> None:
-    """v1 存档不迁移：明确报错并给出两步命令（备份 + 重建），绝不自动删库。"""
-    if found is None or found == STATE_VERSION:
+    """v1 存档不迁移：明确报错并给出两步命令（备份 + 重建），绝不自动删库。
+
+    v2 允许读：缺的 v3 字段由节点按默认值补（`audit_runs`/`rework`/`rework_history` 缺失即空）。
+    """
+    if found is None:
+        return
+    if MIN_SUPPORTED_VERSION <= int(found) <= STATE_VERSION:
         return
     raise StateContractError(
-        f"存档版本不兼容：库里 state_version={found}，当前代码要求 {STATE_VERSION}。"
-        f"P1 不做迁移。两步处理：\n"
+        f"存档版本不兼容：库里 state_version={found}，当前代码支持 "
+        f"{MIN_SUPPORTED_VERSION}..{STATE_VERSION}。旧版本不做迁移。两步处理：\n"
         f"  1) 备份：mv <state_dir>/checkpoints.sqlite <state_dir>/checkpoints.sqlite.v{found}.bak\n"
         f"  2) 重建：重跑 `bioinfo-team run ...`（会自动建新库）"
     )

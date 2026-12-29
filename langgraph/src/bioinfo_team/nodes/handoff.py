@@ -2,16 +2,30 @@
 
 判定顺序：
 1. 计划阶段就已 blocked → 透传空更新，路由直接去 mark_blocked；
-2. 预期产物全部落地、且 `executor_claims[stage_id]` 非空 → status=done，游标前进；
+2. 预期产物全部落地、且 `executor_claims[stage_id]` 非空 → status=done，交给审核；
 3. 有缺口且 round < max_rework(=2) → status=rework，带 missing 回炉执行体；
 4. 有缺口且 round >= 2 → status=blocked，缺口写进 blockers（退出码随后变 1）。
+
+P2：返工轮的报告名是 `reports/<stage>_r<n>.md`（首发报告不覆盖），所以对账时两种名都认。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ..policy import paths as path_policy
 from ..runtime.state import MAX_REWORK
+
+
+def _expected_variants(stage_id: str, path: str, round_no: int) -> list[str]:
+    """计划里写的是首发路径；返工轮允许用 `_r<n>` 那份顶替。"""
+    variants = [path]
+    try:
+        if path == path_policy.stage_report_path(stage_id):
+            variants.append(path_policy.stage_report_path(stage_id, round_no))
+    except path_policy.JailError:
+        pass
+    return variants
 
 
 def validate_handoff(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
@@ -31,7 +45,10 @@ def validate_handoff(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         for item in (state.get("artifacts") or [])
         if item.get("produced_by") == "executor"
     }
-    missing = [path for path in expected if path not in produced]
+    missing = [
+        path for path in expected
+        if not any(variant in produced for variant in _expected_variants(stage_id, path, round_no))
+    ]
 
     claims = state.get("executor_claims") or {}
     claim = claims.get(stage_id)

@@ -50,10 +50,11 @@ class StateContractCase(unittest.TestCase):
         missing = REQUIRED_KEYS - set(self.state)
         self.assertFalse(missing, f"缺字段：{missing}")
 
-    def test_state_version_is_2(self) -> None:
-        from bioinfo_team.runtime.state import STATE_VERSION
+    def test_state_version_is_3(self) -> None:
+        from bioinfo_team.runtime.state import MIN_SUPPORTED_VERSION, STATE_VERSION
 
-        self.assertEqual(STATE_VERSION, 2)
+        self.assertEqual(STATE_VERSION, 3)
+        self.assertEqual(MIN_SUPPORTED_VERSION, 2, "v2 存档允许读（缺字段补默认）")
 
     def test_field_size_under_limit(self) -> None:
         from bioinfo_team.runtime.state import MAX_FIELD_BYTES, canonical_json, check_state

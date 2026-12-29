@@ -17,6 +17,7 @@ DOCS = [
     DRAFT_ROOT / "src/bioinfo_team/policy/README.md",
     DRAFT_ROOT / "docs/p0-acceptance.md",
     DRAFT_ROOT / "docs/p1-acceptance.md",
+    DRAFT_ROOT / "docs/p2-acceptance.md",
 ]
 
 

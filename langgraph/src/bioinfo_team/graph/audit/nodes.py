@@ -1,0 +1,807 @@
+"""审核子图（P2）。
+
+两个子图共用的节点都放这里，`step.py` / `final.py` 只负责接边：
+
+    audit-step : open_brief → inspect → verdict → write_audit_report
+    audit-final: open_brief → inspect → diff → verdict → write_audit_report
+
+六条铁律的落地点：
+1. `run_audit()` 是进审核图的**唯一入口**，子图 invoke 只传 `{"brief": ...}`；
+2. 审核员档案（auditor_base / auditor_final）只有 `fs.list/fs.stat/fs.read`，没有 shell、没有写项目目录；
+3. 没有 `--skip-audit`：审核节点在图上，绕不过去；
+4. `升级` 由路由变成 blocked + 退出码 1，绝不当通过；
+5. 返工范围严格等于该轮 findings（`rework.scope` 直接来自这里）；
+6. 任何审核失败（剧本缺格、ModelError、brief 非法）都转成 `audit_failed:<family>:<stage>:<round>` 并 blocked。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ...audit import brief as brief_mod
+from ...audit import diff as diff_mod
+from ...audit import independence
+from ...audit import verdict as verdict_mod
+from ...models.base import ModelError
+from ...nodes import model_json_turn, model_turn
+from ...policy import paths as path_policy
+from ...runtime import checkpointer, projection
+from ...runtime.state import AUDIT_MAX_TURNS, StateContractError, check_state
+from ...tools import registry as tools_registry
+from ...tools import reports as reports_tool
+
+SLOT = {"step": "audit-step", "final": "audit-final"}
+PROFILE = {"step": "auditor_base", "final": "auditor_final"}
+MAX_EVIDENCE = 40
+MAX_CLAIM_PATHS = 20
+
+
+class AuditFailure(RuntimeError):
+    """审核失败（不是"打回"，是审核本身没跑成）。code 里带 family/stage/round，便于定位。"""
+
+    def __init__(self, family: str, stage_id: str, round_no: int, detail: str) -> None:
+        self.family = family
+        self.stage_id = stage_id
+        self.round_no = int(round_no)
+        self.detail = detail
+        self.code = f"audit_failed:{family}:{stage_id or 'all'}:{self.round_no}"
+        super().__init__(f"{self.code}｜{detail}")
+
+
+@dataclass
+class AuditContext:
+    """一次审核需要的全部固定信息（父图节点在外面算好，子图节点只读它，不读主 state）。"""
+
+    family: str
+    ctx: Any  # runtime.runner.RunContext
+    stage_id: str
+    round_no: int
+    own_brief: str = ""
+    deliverable_dir: str = "deliverable"
+    findings_limit: int = 20
+    report_max_kb: int = 64
+    # 终审专用（清单级）
+    expected_artifacts: list[str] = field(default_factory=list)
+    reference_dir: str = ""
+    claim_paths: list[str] = field(default_factory=list)
+    requirement_items: list[dict[str, Any]] = field(default_factory=list)
+    audit_report_paths: list[str] = field(default_factory=list)
+
+    @property
+    def slot(self) -> str:
+        return SLOT[self.family]
+
+    @property
+    def profile(self) -> str:
+        return PROFILE[self.family]
+
+    @property
+    def report_path(self) -> str:
+        if self.family == "step":
+            return path_policy.audit_step_report_path(self.stage_id, self.round_no)
+        return path_policy.audit_final_report_path(self.round_no)
+
+    @property
+    def brief_path(self) -> str:
+        return brief_mod.snapshot_path(self.family, self.stage_id, self.round_no)
+
+
+# --------------------------------------------------------------------------- 节点
+
+
+def bind(fn, cfg: AuditContext):
+    """把 cfg 绑进节点，并做与主图一致的状态契约校验（单字段 16KiB、无禁用键）。
+
+    节点只吃 state（不要 config 形参）：审核子图不需要 config，省掉 langgraph 的类型告警。
+    """
+
+    def node(state: dict[str, Any]) -> dict[str, Any]:
+        update = fn(state, cfg) or {}
+        merged = dict(state)
+        merged.update(update)
+        check_state(merged)
+        return update
+
+    node.__name__ = getattr(fn, "__name__", "audit_node")
+    return node
+
+
+def open_brief(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
+    """确定性：校验四键 → 落盘快照 → 预分配报告路径。模型不参与。"""
+    normalized = brief_mod.normalize(state.get("brief") or {}, own_brief=cfg.brief_path)
+    rel, sha = brief_mod.write_snapshot(
+        cfg.ctx.project_root,
+        normalized,
+        family=cfg.family,
+        stage_id=cfg.stage_id,
+        round_no=cfg.round_no,
+    )
+    return {
+        "brief": normalized,
+        "family": cfg.family,
+        "stage_id": cfg.stage_id,
+        "round": cfg.round_no,
+        "report_path": cfg.report_path,
+        "brief_path": rel,
+        "brief_sha256": sha,
+        "findings": [],
+        "evidence": [],
+        "blocked_reads": [],
+    }
+
+
+def _deterministic_evidence(cfg: AuditContext, brief: dict[str, Any], blocked: list[str]) -> list[str]:
+    """框架自己先取一轮证：基线路径逐个 stat，交付目录列一遍。保证"依据"段永不为空。"""
+    evidence: list[str] = []
+    for rel in list(brief.get("baseline_paths") or [])[:6]:
+        decision = independence.check_read(rel, own_brief=cfg.brief_path)
+        if not decision.allowed:
+            blocked.append(f"{rel}（{decision.rule}: {decision.reason}）")
+            evidence.append(f"拒绝读取 {rel} → {decision.rule}")
+            continue
+        result = tools_registry.execute("fs.stat", {"path": rel}, cfg.ctx, cfg.profile)
+        evidence.append(f"fs.stat {rel} → {result.digest()[:160]}")
+    listed = tools_registry.execute("fs.list", {"path": cfg.deliverable_dir}, cfg.ctx, cfg.profile)
+    evidence.append(f"fs.list {cfg.deliverable_dir}/ → {listed.digest()[:160]}")
+    for rel in list(cfg.expected_artifacts)[:6]:
+        result = tools_registry.execute("fs.stat", {"path": rel}, cfg.ctx, cfg.profile)
+        evidence.append(f"fs.stat {rel} → {result.digest()[:160]}")
+    return evidence
+
+
+def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
+    """LLM 节点 + 只读工具（最多 8 轮）：按检查单取证；读黑名单命中即拒并记 blocked_read。"""
+    brief = dict(state.get("brief") or {})
+    evidence = list(state.get("evidence") or [])
+    blocked = list(state.get("blocked_reads") or [])
+    evidence.extend(_deterministic_evidence(cfg, brief, blocked))
+
+    specs = [
+        {"name": spec.id, "description": spec.description, "params": spec.params}
+        for spec in tools_registry.tools_for(cfg.profile)
+    ]
+    calls: list[dict[str, Any]] = []
+    transcript: list[dict[str, str]] = []
+
+    for turn in range(1, AUDIT_MAX_TURNS + 1):
+        view = projection.audit_inspect_view(
+            brief,
+            evidence=evidence,
+            blocked_reads=blocked,
+            turns_left=AUDIT_MAX_TURNS - turn + 1,
+        )
+        response, call = model_turn(
+            cfg.ctx,
+            node=f"audit_{cfg.family}_inspect",
+            slot=cfg.slot,
+            view=view,
+            stage_id=cfg.stage_id if cfg.family == "step" else "",
+            round_no=cfg.round_no,
+            turn=turn,
+            tools=specs,
+            extra_messages=transcript,
+        )
+        calls.append(call)
+        if response.raise_kind:
+            raise ModelError(f"{response.raise_kind}: {response.raise_detail}")
+        if not response.tool_calls:
+            break
+
+        transcript.append({"role": "assistant", "content": response.text or "（仅工具调用）"})
+        for item in response.tool_calls:
+            name = str(item.get("name", ""))
+            args = dict(item.get("args") or {})
+            path = str(args.get("path", "") or "")
+            decision = independence.check_read(path, own_brief=cfg.brief_path)
+            if not decision.allowed:
+                blocked.append(f"{path}（{decision.rule}: {decision.reason}）")
+                evidence.append(f"拒绝读取 {path} → 规则 {decision.rule}")
+                transcript.append({
+                    "role": "user",
+                    "content": f"工具 {name} 结果：denied: {decision.reason}（规则 {decision.rule}）",
+                })
+                continue
+            result = tools_registry.execute(name, args, cfg.ctx, cfg.profile)
+            evidence.append(f"{name} {path} → {result.digest()[:160]}")
+            transcript.append({"role": "user", "content": f"工具 {name} 结果：{result.digest()}"})
+
+    return {
+        "evidence": evidence[:MAX_EVIDENCE],
+        "blocked_reads": blocked[:20],
+        "model_calls": calls,
+    }
+
+
+def compute_diff(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
+    """终审专用：清单级差异 + 回执核对 + 需求覆盖矩阵（都是确定性计算）。"""
+    expected: list[str] = list(cfg.expected_artifacts)
+    expected.extend(
+        diff_mod.expected_from_reference(cfg.reference_dir, deliverable_dir=cfg.deliverable_dir)
+    )
+    expected.extend(cfg.audit_report_paths)
+    result = diff_mod.compare(
+        expected,
+        cfg.ctx.project_root,
+        deliverable_dir=cfg.deliverable_dir,
+        check_extra=bool(cfg.reference_dir),
+    )
+
+    root = Path(cfg.ctx.project_root)
+    receipt: dict[str, bool] = {}
+    for rel in cfg.claim_paths[:MAX_CLAIM_PATHS]:
+        receipt[rel] = (root / rel).is_file()
+
+    matrix: list[dict[str, str]] = []
+    for item in cfg.requirement_items[:12]:
+        matrix.append({
+            "key": str(item.get("key", "")),
+            "value": str(item.get("value", "")),
+            "verdict": "未复算（数值重算属 P4）",
+            "evidence": path_policy.PLAN_DOC,
+        })
+
+    evidence = list(state.get("evidence") or [])
+    evidence.append(
+        f"deliverable_diff：期望 {len(result['expected'])} 项、实际 {len(result['actual'])} 项、"
+        f"缺 {len(result['missing'])} 项、多 {len(result['extra'])} 项、空 {len(result['empty'])} 项"
+    )
+    if not cfg.reference_dir:
+        evidence.append("未提供参考项目（--reference）：本次跳过「多出文件」检查")
+    evidence.append(f"receipt_check：{sum(1 for ok in receipt.values() if ok)}/{len(receipt)} 条自述路径存在")
+    return {
+        "deliverable_diff": result,
+        "receipt_check": receipt,
+        "requirement_matrix": matrix,
+        "evidence": evidence[:MAX_EVIDENCE],
+    }
+
+
+def audit_verdict(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
+    """LLM 节点：给结构化结论；清单级硬伤（缺件/多件/空文件）无论模型怎么说都要进 findings。"""
+    brief = dict(state.get("brief") or {})
+    view = projection.audit_verdict_view(
+        brief,
+        evidence=list(state.get("evidence") or []),
+        blocked_reads=list(state.get("blocked_reads") or []),
+        diff=state.get("deliverable_diff") if cfg.family == "final" else None,
+        receipt=state.get("receipt_check") if cfg.family == "final" else None,
+    )
+    payload, calls = model_json_turn(
+        cfg.ctx,
+        node=f"audit_{cfg.family}_verdict",
+        slot=cfg.slot,
+        view=view,
+        retries=cfg.ctx.json_retries,
+        stage_id=cfg.stage_id if cfg.family == "step" else "",
+        round_no=cfg.round_no,
+    )
+    normalized = verdict_mod.normalize(payload, limit=cfg.findings_limit)
+
+    forced: list[str] = []
+    if cfg.family == "final":
+        forced = diff_mod.findings_from(state.get("deliverable_diff") or {})
+
+    findings = list(normalized["findings"])
+    for item in forced:
+        if item not in findings:
+            findings.append(item[: verdict_mod.MAX_FINDING_CHARS])
+
+    verdict = normalized["verdict"]
+    if forced and verdict == "通过":
+        # 清单有缺口就不能算通过：降成"偏差"（P2 不因偏差阻断，但必须写进工作报告）
+        verdict = "偏差"
+
+    evidence = verdict_mod.merge_evidence(state.get("evidence") or [], normalized["evidence"])
+    last_call = calls[-1] if calls else {}
+    return {
+        "verdict": verdict,
+        "findings": findings[: cfg.findings_limit],
+        "evidence": evidence,
+        "prompt_hash": last_call.get("prompt_hash", ""),
+        "response_sha256": last_call.get("response_sha256", ""),
+        "model_calls": calls,
+    }
+
+
+def render_report(cfg: AuditContext, state: dict[str, Any]) -> str:
+    """五段式审核报告：结论 / 依据 / findings / 未验证项 / 建议（终审再加两张表）。"""
+    brief = dict(state.get("brief") or {})
+    verdict = str(state.get("verdict", ""))
+    findings = list(state.get("findings") or [])
+    evidence = list(state.get("evidence") or [])
+    blocked = list(state.get("blocked_reads") or [])
+
+    title = "逐步审核" if cfg.family == "step" else "终审"
+    lines = [
+        f"# {title}报告：{verdict}",
+        "",
+        f"- 对象：{cfg.stage_id or '全部阶段'}｜第 {cfg.round_no} 轮",
+        f"- 审核档案：{cfg.profile}｜模型槽位：{cfg.slot}",
+        f"- 简报快照：{cfg.brief_path}（sha256={str(state.get('brief_sha256', ''))[:16]}…）",
+        f"- 简报四键：baseline_paths={len(brief.get('baseline_paths') or [])} 条、"
+        f"target_dir={brief.get('target_dir', '')}、"
+        f"step_checklist={len(brief.get('step_checklist') or [])} 条、"
+        f"project_type={brief.get('project_type', '')}",
+        "",
+        "## 结论",
+        "",
+        f"{verdict}（依据 {len(evidence)} 条取证、{len(findings)} 条 findings）",
+        "",
+        "## 依据",
+        "",
+    ]
+    if evidence:
+        lines.extend(f"- {item}" for item in evidence[:24])
+    else:
+        lines.append("- （无：这是缺陷，审核必须留下取证路径）")
+
+    lines.extend(["", "## findings", ""])
+    if findings:
+        for index, item in enumerate(findings, 1):
+            lines.append(f"{index}. {item}")
+    else:
+        lines.append("（无）")
+
+    if cfg.family == "final":
+        diff = state.get("deliverable_diff") or {}
+        lines.extend(["", "## 交付清单差异", "", "| 类别 | 条目 |", "| --- | --- |"])
+        for key, label in (
+            ("missing", "缺失"),
+            ("extra", "多出"),
+            ("empty", "空文件"),
+            ("unreadable", "不可读"),
+            ("notes", "清单异常"),
+        ):
+            rows = list(diff.get(key) or [])
+            if not rows:
+                lines.append(f"| {label} | （无） |")
+            for item in rows[:12]:
+                lines.append(f"| {label} | {str(item).replace('|', '/')} |")
+        receipt = state.get("receipt_check") or {}
+        lines.extend([
+            "",
+            f"回执核对（只验路径存在，不读自述内容）：{sum(1 for ok in receipt.values() if ok)}/{len(receipt)} 条存在",
+        ])
+        lines.extend(["", "## 需求覆盖矩阵", "", "| 需求 | 取值 | 结论 | 证据 |", "| --- | --- | --- | --- |"])
+        matrix = state.get("requirement_matrix") or []
+        if matrix:
+            for row in matrix:
+                lines.append(
+                    f"| {row.get('key', '')} | {row.get('value', '')} | "
+                    f"{row.get('verdict', '')} | {row.get('evidence', '')} |"
+                )
+        else:
+            lines.append("| （无） | - | - | - |")
+
+    lines.extend(["", "## 未验证项", ""])
+    if blocked:
+        lines.extend(f"- 读被拒：{item}" for item in blocked[:12])
+    else:
+        lines.append("- 无读被拒记录")
+    if cfg.family == "final":
+        lines.append("- 数值未重算（`final_audit.numbers` 保持空对象，属 P4 范围）")
+    lines.append("- 审核只做清单与取证核对，不做流程重跑与样本一致性复算")
+
+    lines.extend(["", "## 建议", ""])
+    if verdict in ("通过",):
+        lines.append("- 可以进入下一阶段；建议保留本次简报快照与取证记录。")
+    elif verdict == "偏差":
+        lines.append("- 偏差条目已写入工作报告「偏差」节，P2 不阻断；下一期请把偏差纳入门禁。")
+    elif verdict == "打回":
+        lines.append("- 按 findings 逐条返工后重新提交审核（返工范围严格等于上面 findings）。")
+    else:
+        lines.append("- 升级：已阻断，需人工裁定后放行（P3 门禁接管）。")
+    return "\n".join(lines) + "\n"
+
+
+def write_audit_report(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
+    """确定性：写五段式报告（路径由框架预分配，模型无权命名）。"""
+    text = render_report(cfg, state)
+    limit = max(1, int(cfg.report_max_kb)) * 1024
+    raw = text.encode("utf-8")
+    if len(raw) > limit:
+        text = text[: limit // 2] + "\n\n（报告超长已截断，完整取证见简报快照与审核库）\n"
+    artifact, skipped = reports_tool.write_text(
+        cfg.ctx.project_root,
+        cfg.report_path,
+        text,
+        produced_by=f"audit-{cfg.family}",
+        kind="报告",
+        force=bool(getattr(cfg.ctx, "force", False)),
+    )
+    return {"report_path": cfg.report_path, "artifact": artifact, "report_skipped": bool(skipped)}
+
+
+# --------------------------------------------------------------------------- 唯一入口
+
+
+def _maybe_crash_post(ctx: Any, stage_id: str) -> None:
+    """C10 用：审核子图跑完、还没写回父图时崩一次（证明续跑不会重复审核）。"""
+    spec = str(getattr(ctx, "crash_after", None) or "")
+    if not spec:
+        return
+    name, _, target = spec.partition(":")
+    if name != "audit-post":
+        return
+    if target and target not in ("*", stage_id):
+        return
+    sys.stderr.write(
+        f"[crash-inject] audit-post:{target or '*'} 之后按 BIOINFO_TEAM_CRASH_AFTER 退出（os._exit(9)）\n"
+    )
+    sys.stderr.flush()
+    os._exit(9)
+
+
+def _checkpoint_id(snapshot: Any) -> str:
+    try:
+        return str(((snapshot.config or {}).get("configurable") or {}).get("checkpoint_id", ""))
+    except AttributeError:  # pragma: no cover
+        return ""
+
+
+def run_audit(
+    family: str,
+    brief: dict[str, Any],
+    *,
+    ctx: Any,
+    stage_id: str = "",
+    round_no: int = 1,
+    expected_artifacts: list[str] | None = None,
+    reference_dir: str = "",
+    claim_paths: list[str] | None = None,
+    requirement_items: list[dict[str, Any]] | None = None,
+    audit_report_paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """进审核图的唯一入口。铁律 1：子图 invoke 只传 `{"brief": ...}`。
+
+    幂等：同 thread 已有完整审核结果（有 verdict）就直接复用之，不重跑、不重复计费。
+    """
+    from . import final as final_graph
+    from . import step as step_graph
+
+    if family not in ("step", "final"):
+        raise AuditFailure(family, stage_id, round_no, f"未知审核族 {family!r}")
+
+    cfg = AuditContext(
+        family=family,
+        ctx=ctx,
+        stage_id=stage_id,
+        round_no=int(round_no),
+        deliverable_dir=str(getattr(ctx, "audit_deliverable_dir", "deliverable") or "deliverable"),
+        findings_limit=int(getattr(ctx, "audit_findings_limit", 20) or 20),
+        report_max_kb=int(getattr(ctx, "audit_report_max_kb", 64) or 64),
+        expected_artifacts=list(expected_artifacts or []),
+        reference_dir=str(reference_dir or ""),
+        claim_paths=list(claim_paths or []),
+        requirement_items=list(requirement_items or []),
+        audit_report_paths=list(audit_report_paths or []),
+    )
+    cfg.own_brief = cfg.brief_path
+
+    if family == "step":
+        thread_id = checkpointer.audit_step_thread_id(ctx.project_name, stage_id, round_no)
+    else:
+        thread_id = checkpointer.audit_final_thread_id(ctx.project_name, round_no)
+
+    store = checkpointer.open_audit_store(ctx.state_dir)
+    try:
+        builder = step_graph.build_step_graph if family == "step" else final_graph.build_final_graph
+        graph = builder(cfg, saver=store.saver)
+        config = {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": 40,
+        }
+        snapshot = graph.get_state(config)
+        values = dict(snapshot.values or {})
+        reused = bool(values.get("verdict"))
+        if not reused:
+            try:
+                graph.invoke({"brief": dict(brief)}, config)
+            except (ModelError, brief_mod.BriefError, verdict_mod.VerdictError, StateContractError) as exc:
+                raise AuditFailure(family, stage_id, round_no, f"{type(exc).__name__}: {exc}") from exc
+            _maybe_crash_post(ctx, stage_id)
+            snapshot = graph.get_state(config)
+            values = dict(snapshot.values or {})
+        checkpoint_id = _checkpoint_id(snapshot)
+    finally:
+        store.close()
+
+    return {
+        "family": family,
+        "stage_id": stage_id,
+        "round": int(round_no),
+        "thread_id": thread_id,
+        "verdict": str(values.get("verdict", "")),
+        "findings": list(values.get("findings") or []),
+        "evidence": list(values.get("evidence") or []),
+        "blocked_reads": list(values.get("blocked_reads") or []),
+        "provider": str(getattr(ctx.model, "provider", "") or ""),
+        "report_path": str(values.get("report_path", "")),
+        "prompt_hash": str(values.get("prompt_hash", "")),
+        "response_sha256": str(values.get("response_sha256", "")),
+        "brief_path": str(values.get("brief_path", "")),
+        "brief_sha256": str(values.get("brief_sha256", "")),
+        "checkpoint_id": checkpoint_id,
+        "artifact": values.get("artifact"),
+        "deliverable_diff": dict(values.get("deliverable_diff") or {}),
+        "receipt_check": dict(values.get("receipt_check") or {}),
+        "requirement_matrix": list(values.get("requirement_matrix") or []),
+        "reused": reused,
+    }
+
+
+# --------------------------------------------------------------------------- 父图节点
+
+
+def _find_run(state: dict[str, Any], family: str, stage_id: str, round_no: int) -> dict[str, Any] | None:
+    for item in state.get("audit_runs") or []:
+        if (
+            str(item.get("family")) == family
+            and str(item.get("stage_id")) == stage_id
+            and int(item.get("round", 0) or 0) == int(round_no)
+        ):
+            return item
+    return None
+
+
+def _rework_count(state: dict[str, Any], family: str, stage_id: str) -> int:
+    """同一 (family, stage) 已返工几次：先看当前 rework，再看历史里最大的 count。"""
+    rework = state.get("rework") or {}
+    best = 0
+    if str(rework.get("family")) == family and str(rework.get("stage_id")) == stage_id:
+        best = int(rework.get("count", 0) or 0)
+    for item in state.get("rework_history") or []:
+        if str(item.get("family")) == family and str(item.get("stage_id")) == stage_id:
+            best = max(best, int(item.get("count", 0) or 0))
+    return best
+
+
+def _stage_round(state: dict[str, Any], stage_id: str) -> int:
+    for item in reversed(state.get("handoff_checks") or []):
+        if str(item.get("stage_id")) == stage_id:
+            return int(item.get("round", 1) or 1)
+    runtime = state.get("stage_runtime") or {}
+    if str(runtime.get("stage_id")) == stage_id:
+        return int(runtime.get("round", 1) or 1)
+    return 1
+
+
+def _run_entry(result: dict[str, Any]) -> dict[str, Any]:
+    """写进 state 的台账条目：只放路径 + 哈希 + 结论，不放 prompt 全文与自由文本。"""
+    return {
+        "family": result["family"],
+        "stage_id": result["stage_id"],
+        "round": int(result["round"]),
+        "thread_id": result["thread_id"],
+        "verdict": result["verdict"],
+        "report_path": result["report_path"],
+        "prompt_hash": result["prompt_hash"],
+        "brief_path": result["brief_path"],
+        "brief_sha256": result["brief_sha256"],
+        "checkpoint_id": result["checkpoint_id"],
+    }
+
+
+def _failure_update(exc: AuditFailure) -> dict[str, Any]:
+    sys.stderr.write(f"[audit] 审核失败：{exc}\n")
+    sys.stderr.flush()
+    return {
+        "blockers": [exc.code],
+        "stage_runtime": {
+            "stage_id": exc.stage_id,
+            "round": exc.round_no,
+            "status": "blocked",
+            "blockers": [exc.code],
+        },
+    }
+
+
+def _base_update(state: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    update: dict[str, Any] = {"audit_runs": [_run_entry(result)]}
+    if result.get("artifact"):
+        update["artifacts"] = [result["artifact"]]
+    if result.get("report_path"):
+        key = (
+            f"audit:step:{result['stage_id']}:r{int(result['round'])}"
+            if result["family"] == "step"
+            else f"audit:final:r{int(result['round'])}"
+        )
+        update["report_paths"] = {**(state.get("report_paths") or {}), key: result["report_path"]}
+    # model_calls 里给审核留一条汇总（mock 下没有 token 数，只记哈希与槽位）
+    if result.get("prompt_hash"):
+        update["model_calls"] = [{
+            "node": f"audit:{result['family']}",
+            "slot": SLOT[result["family"]],
+            "provider": str(result.get("provider", "")),
+            "prompt_hash": result["prompt_hash"],
+            "response_sha256": result.get("response_sha256", ""),
+            "turn": int(result["round"]),
+        }]
+    return update
+
+
+def audit_step_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """主图节点：逐步审核。通过→audited；打回→回执行体；升级/超限→blocked。"""
+    runtime = dict(state.get("stage_runtime") or {})
+    if runtime.get("status") == "blocked":
+        return {}
+    stage_id = str(runtime.get("stage_id", ""))
+    round_no = int(runtime.get("round", 1) or 1)
+    if _find_run(state, "step", stage_id, round_no):
+        return {}
+
+    brief = projection.audit_brief(state)
+    try:
+        result = run_audit("step", brief, ctx=ctx, stage_id=stage_id, round_no=round_no)
+    except AuditFailure as exc:
+        return _failure_update(exc)
+
+    update = _base_update(state, result)
+    verdict = result["verdict"]
+    if verdict in verdict_mod.PASS_VERDICTS:
+        update["stage_runtime"] = {
+            "stage_id": stage_id,
+            "round": round_no,
+            "status": "audited",
+            "blockers": [],
+        }
+        return update
+
+    if verdict == "打回":
+        count = _rework_count(state, "step", stage_id) + 1
+        scope = list(result["findings"])
+        limit = int(getattr(ctx, "audit_max_step_rework", 2) or 2)
+        if count > limit:
+            code = f"rework_exhausted:{stage_id}"
+            update["blockers"] = [code]
+            update["stage_runtime"] = {
+                "stage_id": stage_id,
+                "round": round_no,
+                "status": "blocked",
+                "blockers": [code],
+            }
+            return update
+        update["rework"] = {"stage_id": stage_id, "count": count, "scope": scope, "family": "step"}
+        update["rework_history"] = [{
+            "family": "step",
+            "stage_id": stage_id,
+            "count": count,
+            "round": round_no,
+            "source_verdict": "打回",
+            "scope": scope,
+        }]
+        update["stage_runtime"] = {
+            "stage_id": stage_id,
+            "round": round_no,
+            "status": "rework",
+            "blockers": [],
+        }
+        return update
+
+    # 升级：绝不当通过
+    code = f"escalate:{stage_id}"
+    update["blockers"] = [code]
+    update["stage_runtime"] = {
+        "stage_id": stage_id,
+        "round": round_no,
+        "status": "blocked",
+        "blockers": [code],
+    }
+    return update
+
+
+def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """主图节点：终审。通过→收工；打回→回 target_stage 重跑；升级/超限→blocked。"""
+    runtime = dict(state.get("stage_runtime") or {})
+    if runtime.get("status") == "blocked":
+        return {}
+
+    plan = state.get("plan") or {}
+    stages = plan.get("stages") or []
+    last_stage = str(stages[-1]["stage_id"]) if stages else ""
+    final_count = _rework_count(state, "final", last_stage)
+    round_no = final_count + 1
+    if _find_run(state, "final", last_stage, round_no):
+        return {}
+
+    expected: list[str] = []
+    for stage in stages:
+        expected.extend(str(item) for item in (stage.get("expected_artifacts") or []))
+    claim_paths = [
+        str(path)
+        for claim in (state.get("executor_claims") or {}).values()
+        for path in (claim.get("abs_paths") or [])
+    ]
+    audit_report_paths = [
+        str(item.get("report_path"))
+        for item in (state.get("audit_runs") or [])
+        if str(item.get("family")) == "step" and item.get("report_path")
+    ]
+
+    try:
+        result = run_audit(
+            "final",
+            projection.final_brief(state),
+            ctx=ctx,
+            stage_id=last_stage,
+            round_no=round_no,
+            expected_artifacts=expected,
+            reference_dir=getattr(ctx, "reference_dir", "") or "",
+            claim_paths=claim_paths,
+            requirement_items=list((state.get("requirement") or {}).get("items") or []),
+            audit_report_paths=audit_report_paths,
+        )
+    except AuditFailure as exc:
+        return _failure_update(exc)
+
+    update = _base_update(state, result)
+    update["final_audit"] = {
+        "receipt_check": dict(result["receipt_check"]),
+        "deliverable_diff": {
+            key: list(result["deliverable_diff"].get(key) or [])
+            for key in ("missing", "extra", "empty", "unreadable")
+        },
+        "numbers": {},
+        "requirement_matrix": list(result["requirement_matrix"]),
+        "verdict": result["verdict"],
+    }
+    verdict = result["verdict"]
+    if verdict in verdict_mod.PASS_VERDICTS:
+        update["stage_runtime"] = {
+            "stage_id": str(runtime.get("stage_id", "")) or last_stage,
+            "round": int(runtime.get("round", 1) or 1),
+            "status": "audited",
+            "blockers": [],
+        }
+        return update
+
+    if verdict == "打回":
+        target = last_stage
+        count = _rework_count(state, "final", target) + 1
+        limit = int(getattr(ctx, "audit_max_final_rework", 2) or 2)
+        if count > limit:
+            code = "final_rework_exhausted"
+            update["blockers"] = [code]
+            update["stage_runtime"] = {
+                "stage_id": target,
+                "round": _stage_round(state, target),
+                "status": "blocked",
+                "blockers": [code],
+            }
+            return update
+        scope = list(result["findings"])
+        new_plan = dict(plan)
+        new_plan["cursor"] = next(
+            (index for index, stage in enumerate(stages) if stage.get("stage_id") == target), 0
+        )
+        update["plan"] = new_plan
+        update["rework"] = {"stage_id": target, "count": count, "scope": scope, "family": "final"}
+        update["rework_history"] = [{
+            "family": "final",
+            "stage_id": target,
+            "count": count,
+            "round": round_no,
+            "source_verdict": "打回",
+            "scope": scope,
+        }]
+        update["stage_runtime"] = {
+            "stage_id": target,
+            "round": _stage_round(state, target),
+            "status": "rework",
+            "blockers": [],
+        }
+        return update
+
+    code = "escalate:final"
+    update["blockers"] = [code]
+    update["stage_runtime"] = {
+        "stage_id": last_stage,
+        "round": int(runtime.get("round", 1) or 1),
+        "status": "blocked",
+        "blockers": [code],
+    }
+    return update

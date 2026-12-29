@@ -120,7 +120,17 @@ def _check(name: str, ok: bool | None, evidence: str) -> tuple[str, str, str]:
     return status, name, evidence
 
 
-WIRED_SETTING_KEYS = frozenset({"paths.repo_root", "paths.state_dir", "paths.secrets_file"})
+WIRED_SETTING_KEYS = frozenset({
+    "paths.repo_root",
+    "paths.state_dir",
+    "paths.secrets_file",
+    "audit.deliverable_dir",
+    "audit.reference_root",
+    "audit.max_step_rework",
+    "audit.max_final_rework",
+    "audit.findings_limit",
+    "audit.report_max_kb",
+})
 
 
 def _flatten_setting_keys(data: dict, prefix: str = "") -> list[str]:
@@ -268,6 +278,38 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
         checks.append(_check("checkpoints 可写（WAL）", True, f"{db_path}"))
     except checkpointer.CheckpointError as exc:
         checks.append(_check("checkpoints 可写（WAL）", False, str(exc).splitlines()[0]))
+
+    # P2 新增两项：审核库（独立文件）可写、审核读黑名单生效
+    try:
+        audit_store = checkpointer.open_audit_store(state_dir)
+        try:
+            audit_path = audit_store.path
+        finally:
+            audit_store.close()
+        info = checkpointer.audit_db_info(state_dir)
+        checks.append(_check(
+            "审核库可写（独立文件）",
+            True,
+            f"{audit_path}（{info.get('threads', 0)} 个 thread，{info.get('size', 0)} 字节）",
+        ))
+    except checkpointer.CheckpointError as exc:
+        checks.append(_check("审核库可写（独立文件）", False, str(exc).splitlines()[0]))
+
+    from bioinfo_team.audit import independence
+
+    blocked_probe = independence.check_read("reports/执行体_stage1.md")
+    allowed_probe = independence.check_read("inputs/notes.md")
+    blacklist_ok = (
+        not blocked_probe.allowed
+        and blocked_probe.rule == "blocked_read"
+        and allowed_probe.allowed
+    )
+    checks.append(_check(
+        "审核读黑名单生效",
+        blacklist_ok,
+        f"reports/执行体_stage1.md → {blocked_probe.rule or 'allow'}；"
+        f"inputs/notes.md → {'allow' if allowed_probe.allowed else allowed_probe.rule}",
+    ))
 
     checks.append(_check_script(args))
 
@@ -530,6 +572,8 @@ def _build_context(args: argparse.Namespace, settings: dict, *, mode: str):
         force=bool(getattr(args, "force", False)),
         crash_after=os.environ.get("BIOINFO_TEAM_CRASH_AFTER"),
         refs_path=getattr(args, "refs", None),
+        reference_dir=getattr(args, "reference", None),
+        audit_settings=settings.get("audit") or {},
     )
 
 
@@ -661,7 +705,8 @@ def _print_status(data: dict) -> None:
     if data["stages"]:
         print("阶段：")
         for row in data["stages"]:
-            print(f"  - {row['stage_id']}：status={row['status']} round={row['round']}")
+            print(f"  - {row['stage_id']}：status={row['status']} round={row['round']} "
+                  f"audit_round={row.get('audit_round', 0)} last_verdict={row.get('last_verdict') or '—'}")
     else:
         print("阶段：（计划还没出来）")
     if data["report_paths"]:
@@ -671,6 +716,10 @@ def _print_status(data: dict) -> None:
     else:
         print("报告路径：（无）")
     print(f"artifacts：{data['artifacts']}｜model_calls：{data['model_calls']}")
+    print(f"审核：{data.get('audit_runs', 0)} 轮台账｜终审结论：{data.get('final_verdict') or '—'}"
+          f"｜返工次数：{data.get('rework_count', 0)}（family={data.get('rework_family') or '—'}）")
+    print(f"审核库：{data.get('audit_db_path', '')}（{data.get('audit_db_size', 0)} 字节，"
+          f"{data.get('audit_threads', 0)} 个 thread）")
     history = data.get("blocker_history") or []
     if history:
         print("历史 blocker（已 resolved，不计入退出码）：")
@@ -795,11 +844,102 @@ def cmd_model_smoke(args: argparse.Namespace) -> int:
 
 
 def cmd_graph(args: argparse.Namespace) -> int:
+    if getattr(args, "audit", False):
+        sys.stdout.write(graph_main.audit_mermaid())
+        return EXIT_OK
     if args.mermaid:
         sys.stdout.write(graph_main.mermaid())
         return EXIT_OK
     print(json.dumps(graph_main.graph_spec(), ensure_ascii=False, indent=2))
     return EXIT_OK
+
+
+# --------------------------------------------------------------------------- audit（只读）
+
+
+def _audit_rows(state: dict, args: argparse.Namespace) -> list[dict]:
+    rows = list(state.get("audit_runs") or [])
+    family = getattr(args, "family", None)
+    stage = getattr(args, "stage", None)
+    round_no = getattr(args, "round_no", None)
+    if family:
+        rows = [item for item in rows if str(item.get("family")) == family]
+    if stage:
+        rows = [item for item in rows if str(item.get("stage_id")) == stage]
+    if round_no is not None:
+        rows = [item for item in rows if int(item.get("round", 0) or 0) == int(round_no)]
+    return rows
+
+
+def cmd_audit_show(args: argparse.Namespace, *, replay: bool = False) -> int:
+    """只读打印审核台账：简报四键原样 + 结论 + findings + 报告路径 + 哈希 + thread_id。"""
+    from bioinfo_team.audit import brief as brief_mod
+
+    settings = load_settings(getattr(args, "settings", None))
+    state_dir = resolve_state_dir(args, settings)
+    if not args.project:
+        print("[audit] 需要 --project 项目名", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        store = checkpointer.open_store(state_dir)
+        try:
+            thread_id = runner.find_thread(store, args.project)
+        finally:
+            store.close()
+        if not thread_id:
+            print(f"[audit] 找不到 {args.project} 的存档（{state_dir}）", file=sys.stderr)
+            return EXIT_USAGE
+        state = runner.peek_state(state_dir, thread_id)
+    except checkpointer.CheckpointError as exc:
+        print(f"[audit] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+
+    rows = _audit_rows(state, args)
+    if not rows:
+        print("[audit] 没有匹配的审核记录", file=sys.stderr)
+        return EXIT_USAGE
+
+    root = (state.get("project") or {}).get("root") or ""
+    for index, row in enumerate(rows):
+        if index:
+            print("-" * 60)
+        values = checkpointer.peek_audit_values(state_dir, str(row.get("thread_id", "")))
+        print(f"审核：{row.get('family')}｜阶段 {row.get('stage_id') or '（全部）'}｜第 {row.get('round')} 轮")
+        print(f"thread_id：{row.get('thread_id')}")
+        print(f"结论：{row.get('verdict')}")
+        print(f"报告：{row.get('report_path')}")
+        print(f"brief_sha256：{row.get('brief_sha256')}")
+        print(f"prompt_hash：{row.get('prompt_hash')}")
+        print(f"checkpoint_id：{row.get('checkpoint_id')}")
+        brief_path = str(row.get("brief_path") or "")
+        print(f"简报快照：{brief_path}")
+        try:
+            brief = brief_mod.load_snapshot(root, brief_path) if root and brief_path else {}
+        except brief_mod.BriefError as exc:
+            brief = {}
+            print(f"  （快照读不出来：{exc}）")
+        for key in brief_mod.BRIEF_KEYS:
+            print(f"  {key} = {json.dumps(brief.get(key), ensure_ascii=False)}")
+        findings = list(values.get("findings") or [])
+        print("findings：" + ("（无）" if not findings else ""))
+        for item in findings:
+            print(f"  - {item}")
+        blocked = list(values.get("blocked_reads") or [])
+        if blocked:
+            print("读被拒（blocked_read）：")
+            for item in blocked:
+                print(f"  - {item}")
+        if replay:
+            print("（replay 只读：不改写任何存档、不重跑审核）")
+    return EXIT_OK
+
+
+def cmd_audit_replay(args: argparse.Namespace) -> int:
+    """只读回放：与 show 同一份数据，只是把"这是历史存档"说清楚。"""
+    if getattr(args, "stage", None) is None and getattr(args, "round_no", None) is None:
+        print("[audit replay] 需要 --stage 与 --round 定位一轮审核", file=sys.stderr)
+        return EXIT_USAGE
+    return cmd_audit_show(args, replay=True)
 
 
 # --------------------------------------------------------------------------- P3 占位
@@ -853,6 +993,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--provider", help="mock（P1 只支持 mock）")
     run.add_argument("--script", help="mock 剧本路径（默认取 BIOINFO_TEAM_MOCK_SCRIPT）")
     run.add_argument("--refs", help="候选参考文件清单（每行一个相对项目根的路径），供真模型挑 baseline_refs")
+    run.add_argument("--reference", help="参考项目目录（终审的期望交付清单来源，读 <参考项目>/deliverable/）")
     run.add_argument("--new-run", dest="new_run", action="store_true", help="另起一轮（thread_id 加 #n）")
     run.add_argument("--force", action="store_true", help="报告同名不同内容时允许覆盖")
     run.add_argument("--json", action="store_true", help="JSON 输出")
@@ -864,6 +1005,7 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--provider")
     resume.add_argument("--script")
     resume.add_argument("--refs")
+    resume.add_argument("--reference", help="参考项目目录（终审的期望交付清单来源）")
     resume.add_argument(
         "--redo-report",
         action="store_true",
@@ -879,6 +1021,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     g = sub.add_parser("graph", help="输出图结构")
     g.add_argument("--mermaid", action="store_true", help="输出 mermaid 文本")
+    g.add_argument("--audit", action="store_true", help="输出两张审核子图（P2）的 mermaid 文本")
+
+    audit = sub.add_parser("audit", help="审核台账（只读）")
+    audit_sub = audit.add_subparsers(dest="audit_command", required=True)
+    audit_show = audit_sub.add_parser("show", help="打印某项目（可筛阶段/轮次/族）的审核记录")
+    audit_show.add_argument("--project")
+    audit_show.add_argument("--stage")
+    audit_show.add_argument("--round", dest="round_no", type=int)
+    audit_show.add_argument("--family", choices=["step", "final"])
+    audit_replay = audit_sub.add_parser("replay", help="只读回放某轮审核的存档摘要")
+    audit_replay.add_argument("--project")
+    audit_replay.add_argument("--stage")
+    audit_replay.add_argument("--round", dest="round_no", type=int)
+    audit_replay.add_argument("--family", choices=["step", "final"])
 
     model = sub.add_parser("model", help="模型连通（P1.5）")
     model_sub = model.add_subparsers(dest="model_command", required=True)
@@ -915,6 +1071,11 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(args)
     if args.command == "graph":
         return cmd_graph(args)
+    if args.command == "audit":
+        if args.audit_command == "show":
+            return cmd_audit_show(args)
+        if args.audit_command == "replay":
+            return cmd_audit_replay(args)
     if args.command == "model":
         if args.model_command == "smoke":
             return cmd_model_smoke(args)

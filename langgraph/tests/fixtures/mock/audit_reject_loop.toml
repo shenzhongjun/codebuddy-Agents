@@ -1,0 +1,93 @@
+# audit_reject_loop 剧本：单阶段；逐步审核连打 3 轮 → 触发 rework_exhausted（C6 用）
+version = 1
+name = "audit_reject_loop"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 报告（第 1 轮）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 2
+text = "stage1 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 2
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 报告（第 2 轮）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 2
+turn = 2
+text = "第 2 轮完成"
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 3
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 报告（第 3 轮）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 3
+turn = 2
+text = "第 3 轮完成"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage1"
+round = 1
+text = '''{"verdict": "打回", "findings": ["第 1 轮：样本数复核缺取证"], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage1"
+round = 2
+text = '''{"verdict": "打回", "findings": ["第 2 轮：仍缺样本数取证"], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage1"
+round = 3
+text = '''{"verdict": "打回", "findings": ["第 3 轮：还是缺样本数取证"], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "write_report"
+text = "（不该走到这里）"

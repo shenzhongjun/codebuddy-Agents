@@ -1,4 +1,4 @@
-"""真实主图装配（P1 唯一一条图）。
+"""真实主图装配（P1 执行体闭环 + P2 审核子图）。
 
 结构（与 `graph --mermaid` 输出一致，声明在 graph/registry.py）：
 
@@ -6,12 +6,18 @@
           → executor → validate_handoff
               ├ rework（round<2）→ executor
               ├ blocked（round>=2）→ mark_blocked → END
-              └ done → next_stage
+              └ done → audit_step
+          audit_step ─ 通过/偏差 → next_stage
+                     ├ 打回（未超限）→ executor
+                     └ 升级/超限/审核失败 → mark_blocked → END
           next_stage ─ cursor<N → dispatch
-                     └ cursor>=N → write_report → END
+                     └ cursor>=N → audit_final
+          audit_final ─ 通过/偏差 → write_report → END
+                      ├ 打回（未超限）→ executor（回 target_stage）
+                      └ 升级/超限/审核失败 → mark_blocked → END
 
 每个节点外面套一层 `_guard`：跑完立刻做状态契约校验（单字段 <=16KiB、无禁用键），
-再判断要不要按 `BIOINFO_TEAM_CRASH_AFTER` 注入崩溃（`os._exit(9)`，用于 B2 续跑验收）。
+再判断要不要按 `BIOINFO_TEAM_CRASH_AFTER` 注入崩溃（`os._exit(9)`，用于 B2/C10 续跑验收）。
 
 `mermaid()` / `graph_spec()` 不依赖 langgraph，没装依赖也能看结构；`build_graph()` 才导入。
 """
@@ -77,6 +83,10 @@ def mermaid() -> str:
     return registry.mermaid()
 
 
+def audit_mermaid() -> str:
+    return registry.audit_mermaid()
+
+
 def graph_spec() -> dict[str, Any]:
     return {
         "graph_version": registry.GRAPH_VERSION,
@@ -87,6 +97,10 @@ def graph_spec() -> dict[str, Any]:
         "edges": [{"from": s, "to": d, "condition": c} for s, d, c in registry.EDGES],
         "conditional_edges": [
             {"from": s, "to": d, "condition": c} for s, d, c in registry.CONDITIONAL_EDGES
+        ],
+        "subgraphs": [
+            {"name": name, "label": label, "nodes": nodes, "thread": thread}
+            for name, (label, nodes, thread) in registry.SUBGRAPHS.items()
         ],
     }
 
@@ -119,12 +133,22 @@ def build_graph(*, ctx: Any = None, checkpointer: Any = None) -> Any:
     builder.add_conditional_edges(
         "validate_handoff",
         routers.after_handoff,
-        {"executor": "executor", "next_stage": "next_stage", "mark_blocked": "mark_blocked"},
+        {"audit_step": "audit_step", "executor": "executor", "mark_blocked": "mark_blocked"},
+    )
+    builder.add_conditional_edges(
+        "audit_step",
+        routers.after_step_audit,
+        {"next_stage": "next_stage", "executor": "executor", "mark_blocked": "mark_blocked"},
     )
     builder.add_conditional_edges(
         "next_stage",
         routers.after_next_stage,
-        {"dispatch": "dispatch", "write_report": "write_report"},
+        {"dispatch": "dispatch", "audit_final": "audit_final"},
+    )
+    builder.add_conditional_edges(
+        "audit_final",
+        routers.after_final_audit,
+        {"write_report": "write_report", "executor": "executor", "mark_blocked": "mark_blocked"},
     )
     builder.add_edge("write_report", END)
     builder.add_edge("mark_blocked", END)

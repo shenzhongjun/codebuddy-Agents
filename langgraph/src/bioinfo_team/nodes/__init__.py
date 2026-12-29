@@ -96,14 +96,28 @@ def model_json_turn(
     view: dict[str, Any],
     retries: int = 1,
     brief: str | None = None,
+    stage_id: str = "",
+    round_no: int = 0,
+    turn: int = 1,
 ) -> tuple[Any, list[ModelCall]]:
     """要一份 JSON：解析失败最多重试 `retries` 次（每次都是一次真实调用，计入预算）。
 
     预算用完时适配器会抛 ModelError，这里不吞、不无限重试。
+
+    `stage_id` / `round_no` / `turn` 会带进 ChatRequest（P2 审核子图按轮次挑剧本要用），
+    主管侧两个节点保持默认值即可。
     """
     calls: list[ModelCall] = []
     response, call = model_turn(
-        ctx, node=node, slot=slot, view=view, brief=brief, max_tokens=JSON_MAX_TOKENS
+        ctx,
+        node=node,
+        slot=slot,
+        view=view,
+        brief=brief,
+        max_tokens=JSON_MAX_TOKENS,
+        stage_id=stage_id,
+        round_no=round_no,
+        turn=turn,
     )
     calls.append(call)
     if response.raise_kind:
@@ -124,6 +138,9 @@ def model_json_turn(
                 view=view,
                 brief=brief,
                 max_tokens=JSON_MAX_TOKENS,
+                stage_id=stage_id,
+                round_no=round_no,
+                turn=turn,
                 extra_messages=[
                     {"role": "assistant", "content": (response.text or "")[:2000]},
                     {"role": "user", "content": RETRY_HINT},

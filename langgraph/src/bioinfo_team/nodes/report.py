@@ -28,7 +28,13 @@ REPORT_MAX_TOKENS = 8000
 EMPTY_SUMMARY_CODE = "model:empty_summary"
 LENGTH_SUMMARY_CODE = "model:length_truncated"
 
-STATUS_CN = {"done": "通过", "running": "进行中", "blocked": "阻断", "rework": "回炉"}
+STATUS_CN = {
+    "done": "通过",
+    "running": "进行中",
+    "audited": "已审",
+    "blocked": "阻断",
+    "rework": "回炉",
+}
 
 
 def _status_table(state: dict[str, Any]) -> list[str]:
@@ -85,6 +91,37 @@ def _requirement_summary(state: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _audit_summary(state: dict[str, Any]) -> list[str]:
+    """审核台账：每轮一条（family / 阶段 / 轮次 / 结论 / 报告路径）。"""
+    runs = state.get("audit_runs") or []
+    lines = ["| 审核 | 阶段 | 轮次 | 结论 | 报告 |", "| --- | --- | --- | --- | --- |"]
+    for item in runs:
+        family = "逐步审核" if str(item.get("family")) == "step" else "终审"
+        lines.append(
+            f"| {family} | {item.get('stage_id', '')} | {item.get('round', '')} | "
+            f"{item.get('verdict', '')} | {item.get('report_path', '')} |"
+        )
+    if not runs:
+        lines.append("| （无） | - | - | - | - |")
+    return lines
+
+
+def _deviation_section(state: dict[str, Any]) -> list[str]:
+    """偏差条目：state 不存自由文本，所以这里给"哪一轮、看哪份报告"，条目本身在报告 findings 节。"""
+    lines: list[str] = []
+    for item in state.get("audit_runs") or []:
+        if str(item.get("verdict")) != "偏差":
+            continue
+        family = "逐步审核" if str(item.get("family")) == "step" else "终审"
+        lines.append(
+            f"- {family}｜{item.get('stage_id', '')}｜第 {item.get('round', '')} 轮："
+            f"偏差条目见 {item.get('report_path', '')} 的 findings 节"
+        )
+    if not lines:
+        lines.append("（无偏差）")
+    return lines
+
+
 def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     runtime = state.get("stage_runtime") or {}
     if runtime.get("status") == "blocked":
@@ -126,6 +163,14 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "## 阶段",
         "",
         *_status_table(state),
+        "",
+        "## 审核",
+        "",
+        *_audit_summary(state),
+        "",
+        "## 偏差",
+        "",
+        *_deviation_section(state),
         "",
         "## 产物",
         "",

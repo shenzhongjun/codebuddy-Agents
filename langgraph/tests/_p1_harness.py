@@ -135,3 +135,45 @@ def mermaid() -> str:
 
 def json_out(text: str) -> dict:
     return json.loads(text)
+
+
+# --------------------------------------------------------------------------- P2 审核帮助
+
+
+def audit_values(state_dir: Path, thread_id: str) -> dict:
+    """读审核库里某个 thread 的最新状态（不允许改）。"""
+    from bioinfo_team.runtime import checkpointer
+
+    return checkpointer.peek_audit_values(state_dir, thread_id)
+
+
+def audit_threads(state_dir: Path) -> list[str]:
+    from bioinfo_team.runtime import checkpointer
+
+    return checkpointer.list_audit_threads(state_dir)
+
+
+def audit_thread(state_dir: Path, needle: str) -> str:
+    matches = [item for item in audit_threads(state_dir) if needle in item]
+    assert matches, f"{state_dir} 下没有含 {needle} 的审核 thread：{audit_threads(state_dir)}"
+    return sorted(matches)[-1]
+
+
+def all_audit_states(state_dir: Path) -> dict[str, dict]:
+    """审核库全部 thread 的最新状态（C4 用来断言"一个字都没泄漏"）。"""
+    return {thread: audit_values(state_dir, thread) for thread in audit_threads(state_dir)}
+
+
+def brief_snapshots(project: Path) -> dict[str, str]:
+    """项目里落盘的简报快照（相对路径 → 原始文本）。"""
+    base = Path(project) / "workspace" / "audit_briefs"
+    if not base.is_dir():
+        return {}
+    return {
+        str(path.relative_to(project)).replace("\\", "/"): path.read_text(encoding="utf-8")
+        for path in sorted(base.glob("*.json"))
+    }
+
+
+def audit_reports(project: Path) -> list[str]:
+    return sorted(path.name for path in (project / "reports").glob("审核*.md"))

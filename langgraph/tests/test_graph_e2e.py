@@ -18,8 +18,13 @@ class GraphE2ECase(unittest.TestCase):
                 ])
                 self.assertEqual(code, 0, f"run 失败：{err}")
 
-            reports = sorted(path.name for path in (proj / "reports").iterdir() if path.is_file())
-            self.assertEqual(reports, ["stage1.md", "stage2.md", "stage3.md", "工作报告.md"])
+            # P2 起 reports/ 里多了审核报告（执行体 3 + 逐步审核 3 + 终审 1）+ 工作报告
+            reports = {path.name for path in (proj / "reports").iterdir() if path.is_file()}
+            self.assertEqual(reports, {
+                "stage1.md", "stage2.md", "stage3.md",
+                "审核1-stage1-r1.md", "审核1-stage2-r1.md", "审核1-stage3-r1.md",
+                "审核2-r1.md", "工作报告.md",
+            })
 
             supervisor = sorted(path.name for path in (proj / "supervisor").iterdir() if path.is_file())
             self.assertIn("需求表.md", supervisor)
@@ -32,7 +37,8 @@ class GraphE2ECase(unittest.TestCase):
             data = H.json_out(out)
             self.assertEqual(data["cursor"], 3)
             self.assertEqual(data["stages_total"], 3)
-            self.assertEqual([row["status"] for row in data["stages"]], ["done", "done", "done"])
+            # P2 起每段都要过逐步审核，状态是 audited（不再是 done）
+            self.assertEqual([row["status"] for row in data["stages"]], ["audited", "audited", "audited"])
             self.assertGreaterEqual(data["artifacts"], 3)
             self.assertEqual(data["blockers"], [])
             self.assertFalse(data["blocked"])
@@ -60,7 +66,7 @@ class GraphE2ECase(unittest.TestCase):
             self.assertEqual(H.files_snapshot(proj / "inputs"), inputs_before, "inputs/ 被改动了")
             self.assertEqual(H.files_snapshot(proj / "scripts"), scripts_before, "scripts/ 被改动了")
 
-            new_dirs = {path.name for path in proj.iterdir() if path.is_dir()} - {"inputs", "scripts"}
+            new_dirs = {path.name for path in proj.iterdir() if path.is_dir()} - {"inputs", "scripts", "deliverable", "reference"}
             self.assertEqual(new_dirs, {"reports", "supervisor", "workspace"})
 
     def test_ambiguity_does_not_block(self) -> None:

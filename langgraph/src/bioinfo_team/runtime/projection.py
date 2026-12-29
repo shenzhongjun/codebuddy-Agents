@@ -107,6 +107,8 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
     runtime = state.get("stage_runtime") or {}
     checks = state.get("handoff_checks") or []
     prior_missing = checks[-1]["missing"] if checks and not checks[-1]["ok"] else []
+    rework = state.get("rework") or {}
+    same_stage = str(rework.get("stage_id", "")) == str(runtime.get("stage_id", ""))
     return {
         "stage_id": runtime.get("stage_id", stage.get("stage_id", "")),
         "round": runtime.get("round", 1),
@@ -116,6 +118,8 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
         "expected_artifacts": stage.get("expected_artifacts", []),
         "checklist": stage.get("checklist", []),
         "prior_missing": prior_missing,
+        # P2：审核打回后的返工范围（严格等于该轮 findings；没有返工就是空清单）
+        "rework_scope": list(rework.get("scope") or []) if same_stage else [],
     }
 
 
@@ -160,3 +164,80 @@ def audit_brief(state: ProjectState) -> dict[str, Any]:
         "step_checklist": list(stage.get("checklist", [])),
         "project_type": project.get("type", ""),
     }
+
+
+def final_brief(state: ProjectState) -> dict[str, Any]:
+    """终审用的简报：同样恰好四键，取"最后一个阶段"的基线/检查单。
+
+    终审发生在游标已经走完所有阶段之后，`audit_brief` 这时候取不到阶段，所以单独给一个。
+    """
+    plan = state.get("plan") or {}
+    stages = plan.get("stages") or []
+    stage = stages[-1] if stages else {}
+    project = state.get("project") or {}
+    return {
+        "baseline_paths": list(stage.get("baseline_refs", [])),
+        "target_dir": "deliverable/",
+        "step_checklist": list(stage.get("checklist", [])),
+        "project_type": project.get("type", ""),
+    }
+
+
+# --------------------------------------------------------------------------- 审核子图视图（P2）
+#
+# 审核子图的节点不直接见主 state：函数入参全是显式值，拼出来的视图只含简报、证据与差异，
+# 物理上没有任何"执行体自述"的位置（伪造也塞不进去）。
+
+
+def audit_inspect_view(
+    brief: dict[str, Any],
+    *,
+    evidence: list[str],
+    blocked_reads: list[str],
+    turns_left: int,
+) -> dict[str, Any]:
+    """取证轮视图：给审核员看"派发四样 + 已经取到的证据 + 读被拒的记录"。"""
+    return {
+        "brief": brief,
+        "evidence_so_far": list(evidence)[:12],
+        "blocked_reads": list(blocked_reads)[:6],
+        "turns_left": int(turns_left),
+        "rules": [
+            "只按 step_checklist 逐条取证；每取一条都要留下路径。",
+            "reports/ 下除工作报告外禁读；supervisor/ 与 workspace/ 禁读。",
+        ],
+    }
+
+
+AUDIT_OUTPUT_SCHEMA = {
+    "type": "object",
+    "required": ["verdict", "findings", "evidence"],
+    "verdict": "通过|偏差|打回|升级",
+    "findings": "array[str]，每条 <=200 字、能定位到文件或检查单条目；打回时必须非空",
+    "evidence": "array[str]，形如 '<路径> → <命令输出摘要>'，不许为空",
+}
+
+
+def audit_verdict_view(
+    brief: dict[str, Any],
+    *,
+    evidence: list[str],
+    blocked_reads: list[str],
+    diff: dict[str, Any] | None = None,
+    receipt: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    """结论轮视图：证据 + （终审多给）清单差异与回执核对 + 输出格式。"""
+    view: dict[str, Any] = {
+        "brief": brief,
+        "evidence": list(evidence)[:24],
+        "blocked_reads": list(blocked_reads)[:8],
+        "output_schema": AUDIT_OUTPUT_SCHEMA,
+    }
+    if diff is not None:
+        view["deliverable_diff"] = {
+            key: list(diff.get(key) or [])[:12]
+            for key in ("missing", "extra", "empty", "unreadable", "notes")
+        }
+    if receipt is not None:
+        view["receipt_check"] = dict(receipt)
+    return view

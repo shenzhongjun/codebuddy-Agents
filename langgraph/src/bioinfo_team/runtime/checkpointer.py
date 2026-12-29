@@ -1,12 +1,16 @@
-"""checkpoint 存储：`<state_dir>/checkpoints.sqlite`，WAL，单写者。
+"""checkpoint 存储：主库 `<state_dir>/checkpoints.sqlite`，审核库 `<state_dir>/checkpoints_audit.sqlite`。
+
+两库**分文件、分连接、分事务**（独立性锁 3）：审核子图只写审核库，父图节点只把
+`AuditResult` 写回主任务状态；两边不会因为一次 commit 把对方的锁拖住。
 
 三条硬规则：
 1. 打开失败**不自动删库**：明确报错并给出"备份 + 重建"两步命令；
-2. 库里记 `state_version`（放在 `bt_meta` 表），版本不符按 v1 存档处理，直接拒绝、不迁移；
+2. 库里记 `state_version`（放在 `bt_meta` 表），版本不符（<2）直接拒绝、不迁移；
 3. thread_id 规则集中在这里：
    - 主图：`proj:<项目名>`；
    - `--new-run`：`proj:<项目名>#<n>`（n 从已有存档里推，取 max+1）；
-   - P2 预留：`proj:<名>::<stage>::audit<1|2>::r<n>`（本期不生成）。
+   - 逐步审核：`proj:<名>::step:<stage>::r<n>`；
+   - 终审：`proj:<名>::final::r<n>`。
 
 每个节点结束由 langgraph 自动存档；`on_run_start` 与 `write_report` 的落盘是同步的。
 """
@@ -23,7 +27,9 @@ from .state import STATE_VERSION, ensure_supported_version
 
 META_TABLE = "bt_meta"
 DB_NAME = "checkpoints.sqlite"
+AUDIT_DB_NAME = "checkpoints_audit.sqlite"
 THREAD_PREFIX = "proj:"
+AUDIT_THREAD_SEP = "::"
 RUN_SUFFIX_RE = re.compile(r"^proj:(?P<name>.+)#(?P<no>\d+)$")
 
 
@@ -53,12 +59,19 @@ def _recovery_hint(path: Path, reason: str) -> str:
 
 
 def open_store(state_dir: str | Path) -> CheckpointStore:
-    base = Path(state_dir).expanduser()
+    return _open(Path(state_dir).expanduser() / DB_NAME, Path(state_dir).expanduser())
+
+
+def open_audit_store(state_dir: str | Path) -> CheckpointStore:
+    """审核库：独立文件、独立连接（独立性锁 3）。"""
+    return _open(Path(state_dir).expanduser() / AUDIT_DB_NAME, Path(state_dir).expanduser())
+
+
+def _open(path: Path, base: Path) -> CheckpointStore:
     try:
         base.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise CheckpointError(f"状态目录不可建：{base}：{exc}") from exc
-    path = base / DB_NAME
 
     try:
         conn = sqlite3.connect(path, check_same_thread=False)
@@ -110,6 +123,49 @@ def run_thread_id(project_name: str, run_no: int | None) -> str:
     return f"{THREAD_PREFIX}{project_name}#{int(run_no)}"
 
 
+def audit_step_thread_id(project_name: str, stage_id: str, round_no: int) -> str:
+    """逐步审核的独立 thread：一轮审核一个 thread，返工换轮号就是新 thread。"""
+    return f"{THREAD_PREFIX}{project_name}{AUDIT_THREAD_SEP}step:{stage_id}{AUDIT_THREAD_SEP}r{int(round_no)}"
+
+
+def audit_final_thread_id(project_name: str, round_no: int) -> str:
+    return f"{THREAD_PREFIX}{project_name}{AUDIT_THREAD_SEP}final{AUDIT_THREAD_SEP}r{int(round_no)}"
+
+
+def audit_db_info(state_dir: str | Path) -> dict[str, Any]:
+    """只读：审核库路径、是否已建、字节数、thread 数（status / audit show 用）。"""
+    path = Path(state_dir).expanduser() / AUDIT_DB_NAME
+    info: dict[str, Any] = {"path": str(path), "exists": path.is_file(), "size": 0, "threads": 0}
+    if not path.is_file():
+        return info
+    try:
+        info["size"] = path.stat().st_size
+        conn = sqlite3.connect(path)
+        try:
+            rows = conn.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
+        finally:
+            conn.close()
+        info["threads"] = len({str(row[0]) for row in rows if row and row[0]})
+    except sqlite3.Error:
+        info["threads"] = -1
+    return info
+
+
+def list_audit_threads(state_dir: str | Path) -> list[str]:
+    path = Path(state_dir).expanduser() / AUDIT_DB_NAME
+    if not path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(path)
+        try:
+            rows = conn.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:  # pragma: no cover
+        return []
+    return sorted({str(row[0]) for row in rows if row and row[0]})
+
+
 def next_run_no(existing_threads: list[str], project_name: str) -> int:
     highest = 0
     for thread in existing_threads:
@@ -131,3 +187,20 @@ def count_checkpoints(saver: Any, config: dict[str, Any]) -> int:
         return sum(1 for _ in saver.list(config))
     except Exception:  # pragma: no cover
         return 0
+
+
+def peek_audit_values(state_dir: str | Path, thread_id: str) -> dict[str, Any]:
+    """只读：从审核库取某个 thread 的最新一份状态（CLI audit show/replay 与测试共用）。"""
+    store = open_audit_store(state_dir)
+    try:
+        config = {"configurable": {"thread_id": thread_id}}
+        items = list(store.saver.list(config))
+    finally:
+        store.close()
+    if not items:
+        return {}
+    for item in items:
+        values = dict((getattr(item, "checkpoint", {}) or {}).get("channel_values") or {})
+        if values.get("verdict"):
+            return values
+    return dict((getattr(items[0], "checkpoint", {}) or {}).get("channel_values") or {})

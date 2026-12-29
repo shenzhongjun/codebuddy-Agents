@@ -82,6 +82,15 @@ def _render_fixed_report(
     return "\n".join(lines)
 
 
+def _report_paths(state: dict[str, Any], stage_id: str, round_no: int, artifacts: list[dict[str, Any]]) -> dict[str, str]:
+    """把本次写出的报告登记成 `executor:<stage>:r<n>`（首发 r1、返工 r2…，互不覆盖）。"""
+    paths = dict(state.get("report_paths") or {})
+    for item in artifacts:
+        if item.get("kind") == "报告":
+            paths[f"executor:{stage_id}:r{int(round_no)}"] = str(item.get("path"))
+    return paths
+
+
 def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     """真实项目只读试跑：固定命令清单（2 轮），完全不调用模型。"""
     runtime = dict(state.get("stage_runtime") or {})
@@ -93,6 +102,7 @@ def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     if runtime.get("status") == "rework":
         round_no += 1
     ctx.current_stage = stage_id
+    ctx.current_round = round_no
 
     plan = state.get("plan") or {}
     stage = next(
@@ -147,6 +157,7 @@ def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "artifacts": artifacts,
         "shell_log": shell_entries,
         "blockers": blockers,
+        "report_paths": _report_paths(state, stage_id, round_no, artifacts),
     }
 
 
@@ -163,6 +174,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     if runtime.get("status") == "rework":
         round_no += 1
     ctx.current_stage = stage_id
+    ctx.current_round = round_no
 
     tool_specs = [
         {"name": spec.id, "description": spec.description, "params": spec.params}
@@ -251,4 +263,5 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "shell_log": shell_entries,
         "model_calls": calls,
         "blockers": blockers,
+        "report_paths": _report_paths(state, stage_id, round_no, artifacts),
     }

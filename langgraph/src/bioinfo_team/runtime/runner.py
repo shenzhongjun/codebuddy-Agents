@@ -78,9 +78,17 @@ class RunContext:
     force: bool = False
     crash_after: str | None = None
     current_stage: str = ""
+    current_round: int = 1
     candidate_refs: list[str] | None = None
     executor_fixed: bool = False
     json_retries: int = 1
+    # P2：参考项目目录（终审的期望交付清单来源）与 [audit] 配置
+    reference_dir: str = ""
+    audit_deliverable_dir: str = "deliverable"
+    audit_max_step_rework: int = 2
+    audit_max_final_rework: int = 2
+    audit_findings_limit: int = 20
+    audit_report_max_kb: int = 64
     counters: dict[str, int] = field(default_factory=dict)
     _bundles: dict[str, Any] = field(default_factory=dict)
     _bound: bool = True
@@ -109,13 +117,24 @@ class RunContext:
         crash_after: str | None,
         refs_path: str | Path | None = None,
         executor_fixed: bool | None = None,
+        reference_dir: str | Path | None = None,
+        audit_settings: dict[str, Any] | None = None,
     ) -> "RunContext":
         root = Path(project_root).expanduser().resolve()
         if not root.is_dir():
             raise UsageError(f"项目根不存在或不是目录：{root}")
         resolved = model_registry.resolve_model(provider, script_path=script_path)
         model = resolved.build()  # mock 缺剧本/假钟、真 provider 缺 model/key 都在这里报
+        if resolved.provider != model_registry.MOCK_PROVIDER:
+            # 额度闸门：P2 的审核槽位只接 mock；真审核要先做跨 provider 决策与成本实测
+            raise UsageError(
+                f"P2 不接真审核：审核槽位（audit-step / audit-final）必须是 mock，当前 provider="
+                f"{resolved.provider}。本期额度为 0，接真审核前需要先完成跨 provider 决策与单次成本实测；"
+                f"届时只改 config/models.toml 并去掉这道闸门，不改节点代码。"
+            )
         refs = _load_refs(refs_path, root)
+        audit = dict(audit_settings or {})
+        reference = str(reference_dir or audit.get("reference_root") or "").strip()
         fixed_env = os.environ.get("BIOINFO_TEAM_EXECUTOR_FIXED", "")
         fixed = (resolved.provider != model_registry.MOCK_PROVIDER) if executor_fixed is None else bool(executor_fixed)
         if fixed_env:
@@ -135,6 +154,12 @@ class RunContext:
             crash_after=crash_after,
             candidate_refs=refs,
             executor_fixed=fixed,
+            reference_dir=str(Path(reference).expanduser().resolve()) if reference else "",
+            audit_deliverable_dir=str(audit.get("deliverable_dir", "deliverable") or "deliverable"),
+            audit_max_step_rework=int(audit.get("max_step_rework", 2) or 2),
+            audit_max_final_rework=int(audit.get("max_final_rework", 2) or 2),
+            audit_findings_limit=int(audit.get("findings_limit", 20) or 20),
+            audit_report_max_kb=int(audit.get("report_max_kb", 64) or 64),
         )
 
     # ------------------------------------------------------------------ 断言
@@ -387,18 +412,35 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
     stages = plan.get("stages") or []
     runtime = values.get("stage_runtime") or {}
     checks = values.get("handoff_checks") or []
+    runs = values.get("audit_runs") or []
+    audit_db = checkpointer.audit_db_info(state_dir)
     stage_rows = []
     for stage in stages[:MAX_STATUS_STAGES]:
         stage_id = stage.get("stage_id", "")
         latest = next((item for item in reversed(checks) if item.get("stage_id") == stage_id), None)
+        stage_runs = [item for item in runs if str(item.get("stage_id")) == stage_id]
+        audit_round = max((int(item.get("round", 0) or 0) for item in stage_runs if item.get("family") == "step"), default=0)
+        last_verdict = ""
+        if stage_runs:
+            last_verdict = str(stage_runs[-1].get("verdict", ""))
+        audited = any(
+            item.get("family") == "step" and str(item.get("verdict")) in ("通过", "偏差")
+            for item in stage_runs
+        )
         if stage_id == runtime.get("stage_id"):
             status = runtime.get("status", "")
             round_no = runtime.get("round", 0)
         elif latest and latest.get("ok"):
-            status, round_no = "done", latest.get("round", 0)
+            status, round_no = ("audited" if audited else "done"), latest.get("round", 0)
         else:
             status, round_no = "pending", 0
-        stage_rows.append({"stage_id": stage_id, "status": status, "round": round_no})
+        stage_rows.append({
+            "stage_id": stage_id,
+            "status": status,
+            "round": round_no,
+            "audit_round": audit_round,
+            "last_verdict": last_verdict,
+        })
 
     used = max(0, checkpoints - 1)
     metadata = snapshot.metadata or {}
@@ -413,6 +455,8 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
     else:
         last_node = f"（未到终点，停在 stage={runtime.get('stage_id') or '计划阶段'}）"
 
+    rework = values.get("rework") or {}
+    final_runs = [item for item in runs if str(item.get("family")) == "final"]
     return {
         "thread_id": thread_id,
         "has_state": bool(values),
@@ -431,6 +475,14 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
         "blocker_history": state_mod.blocker_history(values),
         "pending_questions": pending_questions(values),
         "blocked": is_blocked(values) if values else False,
+        # P2：审核视图（只给证据，不给"审核通过"这类结论）
+        "audit_runs": len(runs),
+        "audit_threads": int(audit_db.get("threads", 0)),
+        "audit_db_path": audit_db.get("path", ""),
+        "audit_db_size": int(audit_db.get("size", 0)),
+        "final_verdict": str((values.get("final_audit") or {}).get("verdict", "") or (final_runs[-1].get("verdict") if final_runs else "")),
+        "rework_count": int(rework.get("count", 0) or 0),
+        "rework_family": str(rework.get("family", "")),
         "recursion_limit": RECURSION_LIMIT,
         "recursion_used": used,
         "recursion_left": max(0, RECURSION_LIMIT - used),

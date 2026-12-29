@@ -1,0 +1,87 @@
+# audit_reject 剧本：单阶段；第 1 轮逐步审核打回 2 条，第 2 轮通过（C5 用）
+version = 1
+name = "audit_reject"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核", "位点数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 质控报告（首发）\n\n- 样本数：待补\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 2
+text = "stage1 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 2
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 质控报告（返工第 2 轮）\n\n- 样本数：500（补取证）\n- 位点数：3（补取证）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 2
+turn = 2
+text = "按返工范围补正完毕"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage1"
+round = 1
+text = '''{"verdict": "打回", "findings": ["检查单「样本数复核」缺取证：报告没写样本数来源", "检查单「位点数复核」缺取证：没贴位点表"], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage1"
+round = 2
+text = '''{"verdict": "通过", "findings": [], "evidence": ["reports/stage1_r2.md → 两条返工范围都补了取证"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable/d1.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单与需求矩阵已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["deliverable/d1.tsv → 与参考交付清单一致"]}'''
+
+[[responses]]
+node = "write_report"
+text = "返工一轮后通过（mock 小结）。"

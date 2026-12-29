@@ -40,6 +40,21 @@ level = "INFO"
 trace_dir = "~/work/team-state/logs"
 langsmith_tracing = false
 
+[audit]
+# P2 已接线（run / resume / status / doctor / audit 都会读本节）
+# 交付目录（相对项目根）：终审只看这个目录里的文件对不对齐清单
+deliverable_dir = "deliverable"
+# 参考项目根（含 deliverable/ 的上一级）；CLI 的 --reference 优先于本值
+reference_root = ""
+# 逐步审核打回后最多返工几次（超过即 rework_exhausted，退出码 1）
+max_step_rework = 2
+# 终审打回后最多返工几次（超过即 final_rework_exhausted，退出码 1）
+max_final_rework = 2
+# findings 条数上限（去重后截断）
+findings_limit = 20
+# 单份审核报告体积上限（KB），超了截断并在报告里注明
+report_max_kb = 64
+
 [assembler]
 # P1 未接线，勿依赖：这两条是硬编码行为的说明，不是开关。
 # 裁剪只按小节标题白名单、缺件即失败，改这里的值不会放宽行为（改代码才行）。

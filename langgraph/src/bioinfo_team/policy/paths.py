@@ -4,7 +4,10 @@
 `inputs/` 及项目根其它内容一律只读；仓库目录任何时候都不许写。
 
 文件名由本模块按"种类 + stage_id"拼出来，模型只给内容：
-    reports/<stage_id>.md          执行体阶段报告
+    reports/<stage_id>.md          执行体阶段报告（首发）
+    reports/<stage_id>_r<n>.md     执行体返工报告（第 n>1 轮，不覆盖首发）
+    reports/审核1-<stage_id>-r<n>.md  逐步审核报告
+    reports/审核2-r<n>.md            终审报告
     reports/工作报告.md             正常收工报告
     reports/工作报告-未完成.md      阻断时的报告（标题含"未完成"）
     supervisor/需求表.md
@@ -12,6 +15,7 @@
     supervisor/派活-<stage_id>.md
     supervisor/派活-<stage_id>-r<round>.md   回炉时的第二份派活
     workspace/shell/<sha16>.log    大块 stdout 落盘
+    workspace/audit_briefs/<family>_<stage>_r<n>.json  审核简报快照
 """
 
 from __future__ import annotations
@@ -83,8 +87,27 @@ def resolve_write(root: str | Path, rel_path: str) -> Path:
     return candidate
 
 
-def stage_report_path(stage_id: str) -> str:
-    return f"reports/{check_stage_id(stage_id)}.md"
+def stage_report_path(stage_id: str, round_no: int = 1) -> str:
+    """执行体阶段报告：首发 `reports/<stage>.md`，返工 `reports/<stage>_r<n>.md`（不覆盖首发）。"""
+    check_stage_id(stage_id)
+    if int(round_no) <= 1:
+        return f"reports/{stage_id}.md"
+    if int(round_no) > 9:
+        raise JailError(f"round 超出范围：{round_no}")
+    return f"reports/{stage_id}_r{int(round_no)}.md"
+
+
+def audit_step_report_path(stage_id: str, round_no: int) -> str:
+    check_stage_id(stage_id)
+    if int(round_no) < 1 or int(round_no) > 9:
+        raise JailError(f"round 超出范围：{round_no}")
+    return f"reports/审核1-{stage_id}-r{int(round_no)}.md"
+
+
+def audit_final_report_path(round_no: int) -> str:
+    if int(round_no) < 1 or int(round_no) > 9:
+        raise JailError(f"round 超出范围：{round_no}")
+    return f"reports/审核2-r{int(round_no)}.md"
 
 
 def blocked_report_path() -> str:

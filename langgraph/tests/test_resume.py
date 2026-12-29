@@ -60,7 +60,7 @@ class ResumeCase(unittest.TestCase):
             code, out, err = H.run_cli(["status", "--project", "demo", "--json"])
         data = H.json_out(out)
         self.assertEqual(data["cursor"], 3)
-        self.assertEqual([row["status"] for row in data["stages"]], ["done", "done", "done"])
+        self.assertEqual([row["status"] for row in data["stages"]], ["audited", "audited", "audited"])
 
     def test_resume_without_archive_exits_2(self) -> None:
         tmp = H.tmpdir()

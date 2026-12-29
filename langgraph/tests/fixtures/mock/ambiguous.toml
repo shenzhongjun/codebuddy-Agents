@@ -31,6 +31,35 @@ stage = "stage1"
 turn = 2
 text = "stage1 完成（人群口径待确认）"
 
+# P2：审核也是闭环的一环，歧义剧本同样要走到审核（只给"通过"）
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-methylation.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-methylation.tsv 存在且可读"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable/d1.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单与需求矩阵已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["deliverable/d1.tsv 与交付清单一致"]}'''
+
 [[responses]]
 node = "write_report"
 text = "按保守默认跑完；人群来源待用户确认（mock 小结）。"
