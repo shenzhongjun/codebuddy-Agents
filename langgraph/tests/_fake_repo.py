@@ -106,7 +106,7 @@ name: protocol
 """
 
 MANIFEST = """manifest_version = 1
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 protocol_file = "skills/protocol/SKILL.md"
 
 [roles.role-a]
@@ -115,21 +115,13 @@ agent = "agents/role-a.md"
 skill = "skills/role-a/SKILL.md"
 protocol = true
 model_slot = "role-a"
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 
 [roles.role-a.trim.gwas]
 exclude = ["3. 甲基化（仅甲基化项目读）", "5.3 甲基化专用"]
 
 [roles.role-a.trim.methylation]
 exclude = ["2. GWAS（仅 GWAS 项目读）", "5.2 GWAS 专用"]
-
-[roles.role-a.trim.somatic]
-exclude = [
-  "2. GWAS（仅 GWAS 项目读）",
-  "3. 甲基化（仅甲基化项目读）",
-  "5.2 GWAS 专用",
-  "5.3 甲基化专用",
-]
 
 [roles.role-a.trim.support]
 exclude = [

@@ -1,7 +1,7 @@
 """真实手册的裁剪矩阵回归（F4：把验收 A3 的"31/31 断言"落成可复算的测试）。
 
 与 test_assemble.py 的区别：那份跑在假仓库上，验证"裁剪机制"；这份跑在真实 `agents/`、`skills/` 上，
-验证"当前手册 + 当前 manifest 的 17 个组合是否符合验收表"。
+验证"当前手册 + 当前 manifest 的 12 个组合是否符合验收表"。
 
 启用方式（与 RealRepoManifestCase 同一开关）：
 
@@ -38,7 +38,7 @@ class TrimMatrixCase(unittest.TestCase):
     def bundle(self, role: str, ptype: str) -> assemble.RenderedBundle:
         return _bundle(self.cache, role, ptype)
 
-    # ---- 1) 协议注入矩阵：16 有 / 1 无 ----------------------------------
+    # ---- 1) 协议注入矩阵：12 有 / 1 无 ----------------------------------
 
     def test_protocol_injection_matches_manifest_switch(self) -> None:
         for role, spec in self.manifest["roles"].items():
@@ -49,8 +49,8 @@ class TrimMatrixCase(unittest.TestCase):
 
     # ---- 2) 两处直接断言（不在矩阵里的组合行为） -------------------------
 
-    def test_all_four_roles_render_the_four_types(self) -> None:
-        expected = 4 * 4  # 4 角色 × 4 类型
+    def test_all_four_roles_render_the_three_types(self) -> None:
+        expected = 4 * 3  # 4 角色 × 3 类型
         pairs = [
             (role, ptype)
             for role, spec in self.manifest["roles"].items()
@@ -85,11 +85,6 @@ class TrimMatrixCase(unittest.TestCase):
         self.assertIn("5.3 甲基化专用", text)
         self.assertNotIn("5.2 GWAS 专用", text)
 
-    def test_executor_somatic_drops_both_branches(self) -> None:
-        text = self.bundle("executor", "somatic").bundle_text
-        self.assertNotIn("仅 GWAS 项目读", text)
-        self.assertNotIn("仅甲基化项目读", text)
-
     def test_executor_support_keeps_shared_sections(self) -> None:
         text = self.bundle("executor", "support").bundle_text
         self.assertIn("5.1 通用", text)
@@ -103,8 +98,8 @@ class TrimMatrixCase(unittest.TestCase):
     def test_supervisor_methylation_drops_gwas_section(self) -> None:
         self.assertNotIn("8.1 GWAS 项目", self.bundle("supervisor", "methylation").bundle_text)
 
-    def test_supervisor_somatic_drops_whole_type_section(self) -> None:
-        text = self.bundle("supervisor", "somatic").bundle_text
+    def test_supervisor_support_drops_whole_type_section(self) -> None:
+        text = self.bundle("supervisor", "support").bundle_text
         self.assertNotIn("8. 项目类型专属（按需读）", text)
         self.assertNotIn("8.1 GWAS 项目", text)
         self.assertNotIn("8.2 甲基化项目检查单与监控", text)
@@ -127,7 +122,7 @@ class TrimMatrixCase(unittest.TestCase):
 
     def test_audit_final_mixed_section_is_kept_for_all_types(self) -> None:
         """§3 是跨类型混合小节（含通用"文件有效性"检查），按白名单不裁——有意为之。"""
-        for ptype in ("gwas", "methylation", "somatic", "support"):
+        for ptype in ("gwas", "methylation", "support"):
             with self.subTest(ptype=ptype):
                 self.assertIn("内容正确性与结果合理性", self.bundle("audit-final", ptype).bundle_text)
 
@@ -142,8 +137,8 @@ class TrimMatrixCase(unittest.TestCase):
 
     # ---- 8) 子树裁剪的 removed_titles 真实生效（F3） ----------------------
 
-    def test_supervisor_somatic_trim_records_children(self) -> None:
-        trims = [t for t in self.bundle("supervisor", "somatic").trims if t["heading"] == "8. 项目类型专属（按需读）"]
+    def test_supervisor_support_trim_records_children(self) -> None:
+        trims = [t for t in self.bundle("supervisor", "support").trims if t["heading"] == "8. 项目类型专属（按需读）"]
         self.assertEqual(len(trims), 1)
         self.assertEqual(trims[0]["removed_titles"], ["8.1 GWAS 项目", "8.2 甲基化项目检查单与监控"])
 

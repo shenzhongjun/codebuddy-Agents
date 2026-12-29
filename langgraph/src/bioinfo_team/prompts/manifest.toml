@@ -17,7 +17,7 @@
 manifest_version = 1
 
 # 项目类型取值与展示顺序
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 
 # 协作协议源文件（仅 protocol=true 的角色注入；原样注入，不裁剪）
 protocol_file = "skills/bioinfo-team-protocol/SKILL.md"
@@ -29,7 +29,7 @@ agent = "agents/bioinfo-supervisor.md"
 skill = "skills/bioinfo-supervisor/SKILL.md"
 protocol = true
 model_slot = "supervisor"
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 
 # GWAS：不注入甲基化专属小节
 [roles.supervisor.trim.gwas]
@@ -39,10 +39,7 @@ exclude = ["8.2 甲基化项目检查单与监控"]
 [roles.supervisor.trim.methylation]
 exclude = ["8.1 GWAS 项目"]
 
-# 体细胞突变 / 售前支持：整个"项目类型专属"父小节排除（子树一并排除）
-[roles.supervisor.trim.somatic]
-exclude = ["8. 项目类型专属（按需读）"]
-
+# 售前支持：整个"项目类型专属"父小节排除（子树一并排除）
 [roles.supervisor.trim.support]
 exclude = ["8. 项目类型专属（按需读）"]
 
@@ -53,7 +50,7 @@ agent = "agents/bioinfo-executor.md"
 skill = "skills/bioinfo-executor/SKILL.md"
 protocol = true
 model_slot = "executor"
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 
 [roles.executor.trim.gwas]
 exclude = [
@@ -65,14 +62,6 @@ exclude = [
 exclude = [
   "2. GWAS（仅 GWAS 项目读）",
   "5.2 GWAS 专用",
-]
-
-[roles.executor.trim.somatic]
-exclude = [
-  "2. GWAS（仅 GWAS 项目读）",
-  "3. 甲基化（仅甲基化项目读）",
-  "5.2 GWAS 专用",
-  "5.3 甲基化专用",
 ]
 
 [roles.executor.trim.support]
@@ -90,19 +79,13 @@ agent = "agents/bioinfo-audit-step.md"
 skill = "skills/bioinfo-audit-step/SKILL.md"
 protocol = true
 model_slot = "audit-step"
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 
 [roles.audit-step.trim.gwas]
 exclude = ["甲基化审核基线"]
 
 [roles.audit-step.trim.methylation]
 exclude = ["各阶段独立复算样例（GWAS）"]
-
-[roles.audit-step.trim.somatic]
-exclude = [
-  "各阶段独立复算样例（GWAS）",
-  "甲基化审核基线",
-]
 
 [roles.audit-step.trim.support]
 exclude = [
@@ -121,7 +104,7 @@ agent = "agents/bioinfo-audit-final.md"
 skill = "skills/bioinfo-audit-final/SKILL.md"
 protocol = true
 model_slot = "audit-final"
-types = ["gwas", "methylation", "somatic", "support"]
+types = ["gwas", "methylation", "support"]
 
 [roles.audit-final.trim.gwas]
 exclude = ["4.5 甲基化审核基线"]
@@ -129,13 +112,15 @@ exclude = ["4.5 甲基化审核基线"]
 [roles.audit-final.trim.methylation]
 exclude = []
 
-[roles.audit-final.trim.somatic]
-exclude = ["4.5 甲基化审核基线"]
-
 [roles.audit-final.trim.support]
 exclude = ["4.5 甲基化审核基线"]
 
 # ---------------------------------------------------------------- 不在移植范围
 # 运维诊断（原 `sysops` 角色）按用户 2026-12-29 决定**整体移出移植范围**：
-# 本清单不再有 sysops 条目，装配器不会产出 sysops prompt，矩阵为 4 角色 × 4 类型 = 16 格。
+# 本清单不再有 sysops 条目，装配器不会产出 sysops prompt，矩阵为 4 角色 × 3 类型 = 12 格。
 # CLI 版仓库里的 agents/sysops.md、skills/sysops/ 保持原样（不在本仓库改动范围），只是不装配。
+
+# ---------------------------------------------------------------- 类型范围
+# `somatic`（体细胞突变）与技能 `somatic-variant-verification` 不在本次移植范围
+# （用户 2026-12-30 决定）：types 只保留 gwas / methylation / support 三类，
+# 矩阵为 4 角色 × 3 类型 = 12 格；仓库里对应手册保持原样，只是不参与装配。

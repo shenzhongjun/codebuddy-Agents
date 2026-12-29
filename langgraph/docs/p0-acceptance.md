@@ -10,8 +10,8 @@
 | 编号 | 验收项 | 结论 | 证据位置 |
 |---|---|---|---|
 | A1 | 环境可重建 | **未在沙箱验证**（需本地 conda） | §6.1 |
-| A2 | 四角色可生成（16 bundle） | **通过** | §2 |
-| A3 | 裁剪规则正确 | **通过**（`tests/test_trim_matrix.py` 可复算，16 组合） | §3 |
+| A2 | 四角色可生成（12 bundle） | **通过** | §2 |
+| A3 | 裁剪规则正确 | **通过**（`tests/test_trim_matrix.py` 可复算，12 组合） | §3 |
 | A4 | 哈希稳定且敏感 | **通过** | §4 |
 | A5 | 失败可见 | **通过**（两处注入 + doctor 侧协议缺件） | §5 |
 | A6 | 基线可对照 | **未做**（历史项目不在沙箱） | §6.2 |
@@ -54,7 +54,7 @@ tests/_fake_repo.py               # 假手册（假名假数字，不复制真�
 tests/test_manifest.py            # 清单完整性 + doctor 检查项（含协议缺件、未接线配置）
 tests/test_assemble.py            # 裁剪规则与失败路径（含子树裁剪记录）
 tests/test_bundle_hash.py         # 哈希稳定与敏感
-tests/test_trim_matrix.py         # 真实手册的 16 组合（4 角色 × 4 类型）裁剪矩阵（BIOINFO_TEAM_REPO 启用）
+tests/test_trim_matrix.py         # 真实手册的 12 组合（4 角色 × 3 类型）裁剪矩阵（BIOINFO_TEAM_REPO 启用）
 tests/test_docs_lint.py           # 文档围栏/路径一致性防回归
 docs/p0-acceptance.md             # 本文件
 ```
@@ -67,7 +67,7 @@ docs/p0-acceptance.md             # 本文件
 
 ```text
 ~/work/team-state/
-├── prompts/<hash>/                # 16 个 bundle：bundle.md + provenance.json + sources.txt
+├── prompts/<hash>/                # 12 个 bundle：bundle.md + provenance.json + sources.txt
 ├── baseline/                      # 空：P0-07 基线采集（本地机）落在同名下一级
 ├── logs/                          # 空：P1 起放本地 JSONL trace
 └── README.md                      # 目录用途说明
@@ -75,10 +75,11 @@ docs/p0-acceptance.md             # 本文件
 
 ---
 
-## 2. A2 四角色可生成（16 个 bundle）
+## 2. A2 四角色可生成（12 个 bundle）
 
-> 范围变更：运维诊断 `sysops` 已按用户 2026-12-29 决定整体移出移植范围，角色数由 5 降为 4，
-> 矩阵由 5×4（17 个 bundle + 3 个不可生成格）改为 **4×4（16 个 bundle，无不可生成格）**。详见 §12。
+> 范围变更两次：① 运维诊断 `sysops` 按用户 2026-12-29 决定整体移出，角色数 5→4（详见 §12）；
+> ② 项目类型 `somatic` 按用户 2026-12-30 决定移出，类型数 4→3，矩阵最终为
+> **4 角色 × 3 类型 = 12 个 bundle，无不可生成格**（详见 §12.5）。
 
 ```bash
 cd draft-langgraph
@@ -86,51 +87,48 @@ BIOINFO_TEAM_REPO=<仓库根> PYTHONPATH=src python3 -m bioinfo_team.runtime.cli
 ```
 
 ```text
-角色         gwas            methylation     somatic         support
------------------------------------------------------------------------------
-supervisor   可生成          可生成          可生成          可生成
-executor     可生成          可生成          可生成          可生成
-audit-step   可生成          可生成          可生成          可生成
-audit-final  可生成          可生成          可生成          可生成
+角色         gwas            methylation     support
+-------------------------------------------------------------
+supervisor   可生成          可生成          可生成
+executor     可生成          可生成          可生成
+audit-step   可生成          可生成          可生成
+audit-final  可生成          可生成          可生成
 
-可生成 16 格（4 角色 × 4 类型），不可生成 0 格
+可生成 12 格（4 角色 × 3 类型），不可生成 0 格
 模型槽位（真实模型名待 G0-1）：supervisor=supervisor、executor=executor、audit-step=audit-step、audit-final=audit-final
 ```
 
-落盘：`bundle snapshot --all` → **16 个** `<hash>/`；因为不再有"部分类型不可生成"的角色，输出里**没有** `未装配 N 格` 这一行
+落盘：`bundle snapshot --all` → **12 个** `<hash>/`；因为不再有"部分类型不可生成"的角色，输出里**没有** `未装配 N 格` 这一行
 （该行是泛化保护逻辑，只在存在跳过的格子时打印）：
 
 ```text
-全部成功：16 个 bundle，落盘于 …/prompts
+全部成功：12 个 bundle，落盘于 …/prompts
 ```
 
-**结论：4 角色 × 4 类型 = 16 个 bundle 全部生成，无跳过、无静默。**
+**结论：4 角色 × 3 类型 = 12 个 bundle 全部生成，无跳过、无静默。**
 
-### 2.1 落盘清单（16 条哈希，含与旧 17 条的一一对照）
+### 2.1 落盘清单（12 条哈希，含与 4 类型版的对照）
 
-旧哈希是"含 sysops 的 5 角色清单"时代的值；新哈希全部不同，原因见 §12.3（manifest 整份参与哈希，删条目即改规则版本）。
+哈希为 **2026-12-30 本机实测**（`~/work/team-state/prompts/`，`lg` 环境）；"旧 bundle_hash"列沿用 12-29 的 4 类型清单记录（前 16 位），本轮未重算。
+新哈希全部不同，原因见 §12.3 与 §12.5.3（manifest 整份参与哈希，删条目即改规则版本）。
 
-| 角色 | 类型 | 新 bundle_hash | 旧 bundle_hash（前 16 位） | 正文 md5 与旧版 | 字节 | 裁剪数 |
+| 角色 | 类型 | 新 bundle_hash | 旧 bundle_hash（4 类型版，前 16 位） | 正文 md5 与旧版 | 字节 | 裁剪数 |
 |---|---|---|---|---|---|---|
-| supervisor | gwas | `2c52228ea817dee44e3a952af908cbd12df663afacdc2e96cc96f7c33ea02ca0` | `c3df617bf1bf8c2b…` | 相同 | 31104 | 1 |
-| supervisor | methylation | `b9a0c222670926c28deceade26bffb4a15d45137910745925f57130193c79c64` | `a3fedf614a6cc50a…` | 相同 | 31175 | 1 |
-| supervisor | somatic | `d91240ef53518587bec49403c908825842dfc606b00cf0b569a207ddf099464d` | `02fb75743fa1d8b2…` | 相同 | 30752 | 1 |
-| supervisor | support | `6049225adccb5e07884199459a683b943686e245af45c189b620857dc1aa4027` | `a86b0c0cb5108019…` | 相同 | 30752 | 1 |
-| executor | gwas | `d5a103cd5c6856124dc7adfc1ce45f4d65d48e377aad4737bef554c246197fb3` | `92f480fdd51bcd9a…` | 相同 | 25437 | 2 |
-| executor | methylation | `0f66432e6fd25fb5a318015a3ca70c47695ce2aaf0e2ced1736b292502df20c3` | `be0ca31879891f3c…` | 相同 | 24521 | 2 |
-| executor | somatic | `cb755d1e4d5a2498f04a38fcc8c2dfa78ef0063576e97dde81e98dbb4e287297` | `0c0b07a17c91d6bd…` | 相同 | 23948 | 4 |
-| executor | support | `9054c8c4ed38c9f94483c538b967a445a83bda99686e80d0fe7a0884f6337312` | `9001694d4a269ea8…` | 相同 | 23948 | 4 |
-| audit-step | gwas | `564be976e6c015567bf99269b0769f314ab739132d4656dff21f6f5b4f6fafe8` | `de48a94f6277700c…` | 相同 | 21291 | 1 |
-| audit-step | methylation | `f75c6b5a1ebf567e274dadc3c5a23d024b8435ede425fd02f9f2dc0427ed9c5c` | `989534601077c960…` | 相同 | 21223 | 1 |
-| audit-step | somatic | `204f1d94c85d7c6f353f43efb7e693a0a4e4296b8b8f6a6b273f19e88b03ae08` | `3ec28c295cf8a5b3…` | 相同 | 20413 | 2 |
-| audit-step | support | `9ae4d886e0bc54453d6902056a8a25c2149c53ca94c89f78b6dd15191db39e2c` | `d2ef62c37ba4dce1…` | 相同 | 20413 | 2 |
-| audit-final | gwas | `f9987b09b4aad755256e55427965b165bdf1339921eae01092be334cc0641ad7` | `aece7aff4778d17c…` | 相同 | 20822 | 1 |
-| audit-final | methylation | `c1f581495a75e1e176e914734d85e86b35d2714416370e35ca8cb8e8d9997c49` | `37127d19d30b8313…` | 相同 | 21918 | 0 |
-| audit-final | somatic | `1af2d27f7cc3335bd6bc277e0fdc28ad9ddd7cea9291872c62cef732311398ef` | `c2cfb89778aea153…` | 相同 | 20822 | 1 |
-| audit-final | support | `192274ee7179310dc5340618f29a9156e7a90f453e917dcbb58fc66dd1f986aa` | `5480dfcfdd600205…` | 相同 | 20822 | 1 |
+| supervisor | gwas | `7bb44cfdc87a99efa123c4edcec3f860eb3cc6dfd574ffd1117a9beb4dfe3c0b` | `2c52228ea817dee4…` | 相同 | 30031 | 1 |
+| supervisor | methylation | `19b5a10f9948470fdbf6e05f5083acaf067d97b9ef665606f9c08f318167e004` | `b9a0c222670926c2…` | 相同 | 30102 | 1 |
+| supervisor | support | `038e2a079c824edbf91de0569f291331dba2cf493749f6f7d8bd18265035f31c` | `6049225adccb5e07…` | 相同 | 29679 | 1 |
+| executor | gwas | `1bb9802a575f6d4bc14b0537ca10b5fdaf177af65a2fee1f3814201cde8ba88b` | `d5a103cd5c685612…` | 相同 | 24300 | 2 |
+| executor | methylation | `67f33d609de19ff157ee4d61d0f71abcea5eeb2f3b655344abf6be2565fefd98` | `0f66432e6fd25fb5…` | 相同 | 23384 | 2 |
+| executor | support | `a106db419a92c67bcf4b164d161b576c3f613d8757dcf3f87e417eaae3140f95` | `9054c8c4ed38c9f9…` | 相同 | 22811 | 4 |
+| audit-step | gwas | `1f51413531fd4d92a517c18cb102278e9d56cd44f08f5e774ef2cb6ffe4c8826` | `564be976e6c01556…` | 相同 | 21048 | 1 |
+| audit-step | methylation | `4b21144f8dc07a2f225a747e6e6a680720495407653bba919bda6474c09298d7` | `f75c6b5a1ebf567e…` | 相同 | 20980 | 1 |
+| audit-step | support | `6ba406589dcb551444bae7d693fc7f39e5713b5ba7c0db52f5e56228ef660ac7` | `9ae4d886e0bc5445…` | 相同 | 20170 | 2 |
+| audit-final | gwas | `b973d2cf648e8b40f8a7af4c14490d3657863fb4dba3eaa607876813e02041d7` | `f9987b09b4aad755…` | 相同 | 20633 | 1 |
+| audit-final | methylation | `b8bcdf2e5b2cec233fe5a912ee2d38ef9942d80612982547f27d0cd21335585c` | `c1f581495a75e1e1…` | 相同 | 21729 | 0 |
+| audit-final | support | `01eda510383abfd6a31dd0d18c45df50e2ed5226e4e95ca039c279bd29eef1c5` | `192274ee7179310d…` | 相同 | 20633 | 1 |
 
-- 消失的一条：`sysops × support`（旧 hash `3af8076171fa1f32…`，12504 字节，旧 md5 `a2bf51af…`）。
-- 16 个 `bundle.md` 与旧版**逐字节相同**（md5 全等），只是哈希值因清单变更而全部刷新——即"范围裁剪没有改动任何 prompt 正文"。
+- 消失的四条：`supervisor × somatic`（旧 `d91240ef…`）、`executor × somatic`（旧 `cb755d1e…`）、`audit-step × somatic`（旧 `204f1d94…`）、`audit-final × somatic`（旧 `1af2d27f…`）。
+- 12 个 `bundle.md` 与 12-29 21:46 落盘的 16 条版**逐字节相同**（脚本比对：12/12 md5 全等、字节数相同），说明类型裁剪没有改动任何 prompt 正文。
 - 源文件数：4 个角色均为 3 份（agent 定义 + 协作协议 + 角色手册）。
 
 ---
@@ -145,17 +143,17 @@ audit-final  可生成          可生成          可生成          可生成
 |---|---|---|---|
 | supervisor | gwas | `8.2 甲基化项目检查单与监控` | 37 |
 | supervisor | methylation | `8.1 GWAS 项目` | 37 |
-| supervisor | somatic / support | `8. 项目类型专属（按需读）`（子树整体，连带 8.1、8.2；`removed_titles` 已记录） | 35 |
+| supervisor | support | `8. 项目类型专属（按需读）`（子树整体，连带 8.1、8.2；`removed_titles` 已记录） | 35 |
 | executor | gwas | `3. 甲基化（仅甲基化项目读）`、`5.3 甲基化专用` | 27 |
 | executor | methylation | `2. GWAS（仅 GWAS 项目读）`、`5.2 GWAS 专用` | 27 |
-| executor | somatic / support | 上述四条全部 | 25 |
+| executor | support | 上述四条全部 | 25 |
 | audit-step | gwas | `甲基化审核基线` | 25 |
 | audit-step | methylation | `各阶段独立复算样例（GWAS）` | 25 |
-| audit-step | somatic / support | 上述两条 | 24 |
-| audit-final | gwas / somatic / support | `4.5 甲基化审核基线` | 27 |
+| audit-step | support | 上述两条 | 24 |
+| audit-final | gwas / support | `4.5 甲基化审核基线` | 27 |
 | audit-final | methylation | 无（见 3.3） | 28 |
 
-协议注入：4 个角色 × 4 类型 = 16 个组合全部注入 `skills/bioinfo-team-protocol/SKILL.md`（`protocol = true` 显式声明）。
+协议注入：4 个角色 × 3 类型 = 12 个组合全部注入 `skills/bioinfo-team-protocol/SKILL.md`（`protocol = true` 显式声明）。
 
 ### 3.2 可复算：`tests/test_trim_matrix.py`
 
@@ -167,14 +165,14 @@ BIOINFO_TEAM_REPO=<仓库根> PYTHONPATH=src python3 -m unittest tests.test_trim
 
 覆盖内容（与本文 §3.1 一一对应）：
 
-- 协议注入矩阵：16 个组合逐格 == manifest 声明（全为注入）；
-- `executor`：gwas 只留 GWAS 分支、methylation 只留甲基化分支、somatic/support 两分支都不留、且**通用小节仍在**（反"整份跳过"）；
-- `supervisor`：gwas 无 8.2、methylation 无 8.1、somatic 连父小节 8 一起裁掉；
+- 协议注入矩阵：12 个组合逐格 == manifest 声明（全为注入）；
+- `executor`：gwas 只留 GWAS 分支、methylation 只留甲基化分支、support 两分支都不留、且**通用小节仍在**（反"整份跳过"）；
+- `supervisor`：gwas 无 8.2、methylation 无 8.1、support 连父小节 8 一起裁掉；
 - `audit-step`：gwas 无"甲基化审核基线"、methylation 无"各阶段独立复算样例（GWAS）"；
-- `audit-final`：gwas/somatic/support 无 4.5、methylation 保留 4.5、§3 混合小节四类型都保留（有意为之）；
+- `audit-final`：gwas/support 无 4.5、methylation 保留 4.5、§3 混合小节三种类型都保留（有意为之）；
 - 每个 bundle 首段都是本角色的 agent 定义；
 - 范围守卫：manifest 角色集合恰为 4 个（`sysops` 不在其中，防回退式扩散）；
-- `supervisor × somatic` 的 trim 记录中 `removed_titles == ["8.1 GWAS 项目", "8.2 甲基化项目检查单与监控"]`（整改 F3）。
+- `supervisor × support` 的 trim 记录中 `removed_titles == ["8.1 GWAS 项目", "8.2 甲基化项目检查单与监控"]`（整改 F3）。
 
 未设置 `BIOINFO_TEAM_REPO` 时整类跳过，不做假断言。
 
@@ -190,7 +188,7 @@ BIOINFO_TEAM_REPO=<仓库根> PYTHONPATH=src python3 -m unittest tests.test_trim
 
 ### 4.1 同输入两次 → 同哈希
 
-第二次跑 `bundle snapshot --all` 时 16 个全部"已存在"，`bundle.md` 与首次逐字节相同
+第二次跑 `bundle snapshot --all` 时 12 个全部"已存在"，`bundle.md` 与首次逐字节相同
 （实现里"哈希相同但内容不同"会直接报错，见 §5.3）。
 
 ### 4.2 换路径不换哈希（证明不含绝对路径/主机名）
@@ -346,7 +344,7 @@ cf0ba483b0eed78de4f93d033415930e skills/sysops/SKILL.md
 | 3 | 协议 §5/§9.1 混入 `TeamCreate`、`Monitor` 非阻塞、`TaskOutput`、"禁用 `Agent(resume=)`" | 照搬会得到 LangGraph 无法执行的 SOP（方案附录 B 第 1、2 条） | P4 前完成知识分层；本期装配器**原样注入**协议，不做裁剪 |
 | 4 | `skills/bioinfo-audit-final/SKILL.md` §3 是 GWAS/通用混合小节 | 甲基化 bundle 里仍带 GWAS 专项判据（§3.3） | 拆成"§3 GWAS 内容正确性"+"通用文件有效性"后再按类型裁 |
 | 5 | `hooks/inject_bioinfo_manuals.sh` 写死 `/home/zhouyj/...`，靠 `/proc` 反查角色 | 移植后 hook 无用；留着手册会出现两套注入口径 | P1 删 hook 注册与脚本（属"改仓库"，需批准） |
-| 6 | `audit-final × gwas/somatic/support` 的 bundle 里，`## 3. 内容正确性与结果合理性（…甲基化见 §4.5）` 中的"§4.5"已被裁掉（审核报告 F6） | 审核员会去找不存在的小节；不影响功能 | 与第 4 条拆节一起做；P0 不为此扩大实现（不做标题改写） |
+| 6 | `audit-final × gwas/support` 的 bundle 里，`## 3. 内容正确性与结果合理性（…甲基化见 §4.5）` 中的"§4.5"已被裁掉（审核报告 F6） | 审核员会去找不存在的小节；不影响功能 | 与第 4 条拆节一起做；P0 不为此扩大实现（不做标题改写） |
 
 ---
 
@@ -398,7 +396,7 @@ git -C <仓库根> apply --check drafts/gitignore.patch drafts/SYNC.patch
 |---|---|---|
 | **F1** 配置与实现脱钩 | 按审核建议选"标注未接线 + doctor WARN"：`settings.toml` 删除无人读取的 `[paths] manifest`，`[graph]/[policy]/[logging]/[assembler]` 逐节标注"P1 未接线，勿依赖"；`cli.py` 新增 `WIRED_SETTING_KEYS` 与"配置键已接线"检查项 | `doctor` 输出 `WARN 配置键已接线 未接线…共 10 键`；单测 `DoctorCase::test_unwired_settings_keys_are_reported_as_warn`、`test_all_wired_settings_keys_pass` |
 | **F2** doctor 漏查协议文件 | `collect_checks()` 中把 `protocol_file` 并入必查源文件（任一角色 `protocol=true` 时），证据文案改为"N 份全部可读（含协作协议）" | 删协议文件后 `FAIL 清单内源文件全部存在 源文件缺失：…/skills/bioinfo-team-protocol/SKILL.md`；单测 `test_missing_protocol_file_makes_doctor_fail` |
-| **F3** provenance 裁剪记录不展开子树 | `assemble._render_file()` 的 `walk()` 对被裁子树追加 `removed_titles`（递归收集子标题）；provenance 每条 trim 现为 `{source,heading,rule,removed_titles}` | 单测 `test_parent_trim_records_child_titles`、`test_leaf_trim_has_empty_removed_titles`、`test_trim_matrix::test_supervisor_somatic_trim_records_children`（`["8.1 GWAS 项目","8.2 甲基化项目检查单与监控"]`） |
+| **F3** provenance 裁剪记录不展开子树 | `assemble._render_file()` 的 `walk()` 对被裁子树追加 `removed_titles`（递归收集子标题）；provenance 每条 trim 现为 `{source,heading,rule,removed_titles}` | 单测 `test_parent_trim_records_child_titles`、`test_leaf_trim_has_empty_removed_titles`、`test_trim_matrix::test_supervisor_support_trim_records_children`（`["8.1 GWAS 项目","8.2 甲基化项目检查单与监控"]`） |
 | **F4** A3 断言脚本未随交付 | 新增 `tests/test_trim_matrix.py`：真实手册 16 组合（原 17）的裁剪矩阵，`BIOINFO_TEAM_REPO` 启用 | `python3 -m unittest tests.test_trim_matrix -v` 通过；本文 §3.2 改为"命令 + 覆盖清单" |
 | **F5** 回滚命令会清掉 sparse-checkout | `drafts/migration.md` §4 改为 `git sparse-checkout set $(git sparse-checkout list \| grep -vx 'langgraph')`，并加"`set` 是整条覆盖"的风险提示 | 文档 diff；命令语义与 §3.2 的提醒一致 |
 | **F6** §4.5 悬空引用 | 只记录，不实现（审核建议 P0 不处理） | 本文 §8 第 6 条 |
@@ -434,8 +432,8 @@ Ran 58 tests … OK        # 整改前 32；新增 test_trim_matrix(17)、test_d
                          # test_assemble 的子树裁剪用例(2)；范围缩为 4 角色后数量不变（original 的 sysops 用例被范围守卫用例替换）
 ```
 
-- F1–F13 整改没有改变任何 bundle 正文（17 个哈希前后一致）；**本次范围变更后**改为 16 个，正文仍逐字节相同、哈希因清单变更而全部刷新（§12）。
-- 本文 §2.1 的 16 条哈希与磁盘上 `prompts/*/provenance.json` 逐条比对：**16/16 一致**（脚本化交叉核对）。
+- F1–F13 整改没有改变任何 bundle 正文（17 个哈希前后一致）；两次范围变更后依次为 16 个、12 个，正文仍逐字节相同、哈希因清单变更而全部刷新（§12、§12.5）。
+- 本文 §2.1 的 12 条哈希与磁盘上 `prompts/*/provenance.json` 逐条比对：**12/12 一致**（脚本化交叉核对）。
 - `doctor`：`PASS=8 WARN=2 FAIL=1`（FAIL 仍只有"运行依赖未安装"，沙箱预期）。
 - 仓库零改动（§7）：整改后 `git status --porcelain --ignored` 仍为空，`git apply --check` 两份 patch 仍通过。
 
@@ -484,4 +482,52 @@ $ python3 -m unittest discover -s tests  → Ran 58 tests … OK
 $ 交叉核对（脚本）                        → 表格 16 条 vs 磁盘 provenance 16 条，逐字符一致
 $ 正文比对（脚本）                        → 16/16 bundle.md md5 与旧版相同；哈希 16/16 已变化
 $ git -C <仓库根> status --porcelain --ignored → 空（仓库零改动）
+```
+
+---
+
+## 12.5 范围变更记录（2026-12-30 第三次：移除 `somatic` 类型）
+
+### 12.5.1 用户决定
+
+> "sysops 和 somatic 的文件先留着，只保持不同步。" + "把 P0 从 4 类收敛为 3 类（gwas、methylation、support）"
+
+类型数由 4 降为 3，矩阵由 **4 角色 × 4 类型 = 16 格** 收敛为 **4 角色 × 3 类型 = 12 格**。
+仓库侧 `skills/somatic-variant-verification/` 保持原样（2026-12-30 已随 master 移出同步白名单），只是不参与装配。
+
+### 12.5.2 改了什么
+
+| 文件 | 改动 |
+|---|---|
+| `src/bioinfo_team/prompts/manifest.toml` | 5 处 `types` 去掉 `somatic`；删除 4 个 `[roles.*.trim.somatic]` 段；`supervisor.trim.support` 注释改为"售前支持"；末尾加"类型范围"说明。**manifest 字节变化 → 12 个哈希全部刷新** |
+| `src/bioinfo_team/runtime/state.py` | `PROJECT_TYPES` 与 `PROJECT_TYPE`（`Literal`）去掉 `somatic` |
+| `tests/_fake_repo.py` | 假清单 `types` 与 `[roles.role-a.trim.somatic]` 段同步删除 |
+| `tests/test_assemble.py` | `test_somatic_and_support_drop_both_branches` → `test_support_drops_both_branches`（只保留 support） |
+| `tests/test_trim_matrix.py` | 组合期望 4×4→4×3；删 `test_executor_somatic_drops_both_branches`；`supervisor × somatic` 两条改为 `× support`（保留父小节子树裁剪覆盖）；`audit-final` 混合小节用例改为 3 类型 |
+| `docs/p0-acceptance.md` | §0/§1.1/§1.3/§2/§2.1/§3.1/§3.2/§4.1/§8/§11.3 改为 12 组合口径；新增本节 |
+
+未改：`assemble.py`、`hashing.py`、`cli.py`、`graph/*`（装配逻辑与类型数无关）。
+
+### 12.5.3 与 4 类型版 16 个 bundle 的差异
+
+1. **少四条**：`supervisor/executor/audit-step/audit-final × somatic`
+   （旧 hash 分别 `d91240ef…`、`cb755d1e…`、`204f1d94…`、`1af2d27f…`）。
+2. **12 条哈希全部变化**：哈希含整份 manifest 字节（§4.4），删 `types` 条目即等于"规则版本变了"。
+3. **正文零变化**：与 12-29 21:46 落盘的 16 条版逐格比对，12/12 `bundle.md` md5 全等、字节数相同——
+   类型裁剪没有碰任何 prompt 正文。
+4. **与 §2.1 旧字节记录不同**：旧表 31104 等数字出自同步 master 之前的手册版本；12-30 同步 master 后
+   `agents/*.md`、`skills/bioinfo-*/SKILL.md` 被精简，编译出的正文随之变化，与本次类型裁剪无关。
+
+### 12.5.4 验证证据
+
+```text
+$ … compileall                          → compile ok
+$ … unittest discover -s tests          → Ran 57 tests … OK
+$ … unittest tests.test_trim_matrix     → Ran 16 tests … OK
+$ … doctor                              → PASS=9 WARN=2 FAIL=0；types=['gwas','methylation','support']
+$ … prompt list                         → 4×3 全"可生成"；可生成 12 格，不可生成 0 格
+$ … bundle snapshot --all               → 全部成功：12 个 bundle
+$ ls ~/work/team-state/prompts | wc -l  → 12
+$ 交叉核对（脚本）                       → 表格 12 条 vs 磁盘 provenance 12 条，逐字符一致
+$ 正文比对（脚本）                       → 12/12 bundle.md md5 与 16 条版相同
 ```

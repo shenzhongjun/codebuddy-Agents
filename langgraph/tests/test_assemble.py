@@ -50,17 +50,15 @@ class TrimCase(unittest.TestCase):
         self.assertNotIn("### 5.2 GWAS 专用", bundle.bundle_text)
         self.assertNotIn("编号 S2", bundle.bundle_text)
 
-    def test_somatic_and_support_drop_both_branches(self) -> None:
-        for ptype in ("somatic", "support"):
-            with self.subTest(ptype=ptype):
-                bundle = self.render(ptype)
-                self.assertNotIn("仅 GWAS 项目读", bundle.bundle_text)
-                self.assertNotIn("仅甲基化项目读", bundle.bundle_text)
-                self.assertNotIn("### 5.2 GWAS 专用", bundle.bundle_text)
-                self.assertNotIn("### 5.3 甲基化专用", bundle.bundle_text)
-                # 通用小节必须还在（防"整份跳过"）
-                self.assertIn("## 1. 通用步骤", bundle.bundle_text)
-                self.assertIn("### 5.1 通用", bundle.bundle_text)
+    def test_support_drops_both_branches(self) -> None:
+        bundle = self.render("support")
+        self.assertNotIn("仅 GWAS 项目读", bundle.bundle_text)
+        self.assertNotIn("仅甲基化项目读", bundle.bundle_text)
+        self.assertNotIn("### 5.2 GWAS 专用", bundle.bundle_text)
+        self.assertNotIn("### 5.3 甲基化专用", bundle.bundle_text)
+        # 通用小节必须还在（防"整份跳过"）
+        self.assertIn("## 1. 通用步骤", bundle.bundle_text)
+        self.assertIn("### 5.1 通用", bundle.bundle_text)
 
     def test_unlisted_sections_are_kept(self) -> None:
         bundle = self.render("gwas")

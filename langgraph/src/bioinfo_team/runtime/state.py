@@ -20,8 +20,8 @@ from __future__ import annotations
 from typing import Any, Literal, TypedDict
 
 STATE_VERSION = 1
-PROJECT_TYPES = ("gwas", "methylation", "somatic", "support")
-PROJECT_TYPE = Literal["gwas", "methylation", "somatic", "support"]
+PROJECT_TYPES = ("gwas", "methylation", "support")
+PROJECT_TYPE = Literal["gwas", "methylation", "support"]
 VERDICTS = ("通过", "偏差", "打回", "升级")
 GATE_KINDS = (
     "需求口径",
