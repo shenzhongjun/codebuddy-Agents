@@ -1,0 +1,47 @@
+# 模型槽位样例（P0 只定"槽位 → 怎么接"，真实模型名与端点待 G0-1 拍板）
+#
+# 铁律：本文件不写真实模型名、不写 key、不写内网地址。
+#   现行 CodeBuddy 侧的两个全局模型标识（见方案开放问题 1：全局一个、逐步审核一个）是平台标识，
+#   不等于可用的 API 模型名，不得照抄进这里。
+#   真实取值放 ~/.config/bioinfo-team/secrets.toml（600），本文件只写"从哪读"。
+#
+# 槽位与节点对应：
+#   supervisor  → requirement_parse / plan_stages / write_report
+#   executor    → executor（执行体）
+#   audit-step  → 逐步审核子图
+#   audit-final → 终审子图
+#   （运维诊断 sysops 已移出移植范围，不设槽位）
+#
+# 独立性要求：audit-step / audit-final 建议与 executor 用不同模型（开放问题 5 结论前
+# 先同 provider 不同模型；跨 provider 待注入测试量化后再定）。
+
+[defaults]
+# 通用参数：温度、超时、重试，不涉及具体模型
+temperature = 0.2
+request_timeout_s = 300
+max_retries = 2
+
+[slots.supervisor]
+provider = "<provider-name>"
+model = "<model-name>"
+base_url_env = "BIOINFO_TEAM_BASE_URL"
+key_env = "BIOINFO_TEAM_API_KEY"
+
+[slots.executor]
+provider = "<provider-name>"
+model = "<model-name>"
+base_url_env = "BIOINFO_TEAM_BASE_URL"
+key_env = "BIOINFO_TEAM_API_KEY"
+
+[slots.audit-step]
+# 与 executor 不同模型，降低同模型同偏差风险
+provider = "<provider-name>"
+model = "<model-name-2>"
+base_url_env = "BIOINFO_TEAM_BASE_URL"
+key_env = "BIOINFO_TEAM_API_KEY"
+
+[slots.audit-final]
+provider = "<provider-name>"
+model = "<model-name-2>"
+base_url_env = "BIOINFO_TEAM_BASE_URL"
+key_env = "BIOINFO_TEAM_API_KEY"

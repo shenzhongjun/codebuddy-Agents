@@ -1,0 +1,47 @@
+# bioinfo-team 运行配置（P0 契约，不含任何密钥）
+#
+# 路径约定：
+#   - 手册真源 = 仓库根（安装后是 ~/.codebuddy），agents/ 与 skills/ 在它下面；
+#   - 运行期状态一律放 ~/work/team-state/，绝不写进项目交付目录；
+#   - 换机器只改本文件，不要把绝对路径写进代码。
+#
+# 【接线状态】只有 [paths] 的三项被当前代码读取（doctor / 各命令都会用到），
+# 其余小节（[graph]、[policy]、[logging]、[assembler]）是 P1 的占位，**当前没有任何代码读取**，
+# 标了"P1 未接线，勿依赖"——改它们不会有任何效果；doctor 会把它们列成 WARN 提醒。
+# 装配清单不走本文件：默认用包内 prompts/manifest.toml，需要换用 CLI 的 --manifest。
+
+[paths]
+# 手册根：优先 CLI --repo，其次环境变量 BIOINFO_TEAM_REPO，最后用本值
+repo_root = "~/.codebuddy"
+# 运行期状态目录（prompt 快照 / 基线 / trace / checkpoints.sqlite）
+state_dir = "~/work/team-state"
+# 凭据文件（600，绝不入仓；缺失只 warn 不 fail）
+secrets_file = "~/.config/bioinfo-team/secrets.toml"
+
+[graph]
+# P1 未接线，勿依赖：build_graph 的导入路径由 langgraph.json 与图代码自己决定
+version = "p0-placeholder"
+build_fn = "bioinfo_team.graph.main:build_graph"
+
+[policy]
+# P1 未接线，勿依赖：策略层（命令 deny、写路径 jail、高危必停）在 P1 才实现，当前无代码读取本节。
+# 真正生效的守卫目前只有装配器（缺件即失败）与 CLI 的路径校验。
+# 取值：conservative（默认，高危模式中断询问）| permissive（等价 CLI 版零弹窗，需显式开启）
+mode = "conservative"
+# 是否允许写仓库目录（任何情况下都应为 false；手册只读）
+allow_repo_write = false
+# 执行体/审核员 shell 的工作根（强制 cd 项目根，对应执行体手册"命令带 cd 前缀"）
+write_jail = "project_only"
+
+[logging]
+# P1 未接线，勿依赖：本地 JSONL trace 在 P1 随图运行时才写
+level = "INFO"
+# 本地 JSONL trace；默认不上传任何外部追踪服务
+trace_dir = "~/work/team-state/logs"
+langsmith_tracing = false
+
+[assembler]
+# P1 未接线，勿依赖：这两条是硬编码行为的说明，不是开关。
+# 裁剪只按小节标题白名单、缺件即失败，改这里的值不会放宽行为（改代码才行）。
+headline_whitelist_only = true
+fail_fast_on_missing_source = true

@@ -1,0 +1,141 @@
+# 手册装配清单（P0-03 契约，P0 起不再改结构）
+#
+# 本文件只描述"哪份源文件的哪些小节进入哪个角色的 system prompt"，
+# 不含任何手册正文（唯一真源始终是仓库的 agents/ 与 skills/）。
+#
+# 四件事：
+#   1. 角色 → 源文件（agent 定义 + 角色 SKILL.md）——范围：supervisor、executor、audit-step、audit-final 四角色
+#   2. 协议注入开关（`protocol = true` 显式声明注入 bioinfo-team-protocol）
+#   3. 裁剪规则（按项目类型，逐条列出要排除的小节标题；禁止关键词启发式）
+#   4. 模型槽位（只写槽位名，真实模型名/端点等 G0-1 结论，不进本文件）
+#
+# 裁剪语义：
+#   - 只按"小节标题文本"精确匹配（不含前导 # 号），匹配后整棵子树排除；
+#   - 声明了却找不到的小节 → 装配失败（手册改名必须同步改本清单，防静默漂移）；
+#   - 未声明的小节一律原样保留，逐字节拼接，不做任何美化/重排。
+
+manifest_version = 1
+
+# 项目类型取值与展示顺序
+types = ["gwas", "methylation", "somatic", "support"]
+
+# 协作协议源文件（仅 protocol=true 的角色注入；原样注入，不裁剪）
+protocol_file = "skills/bioinfo-team-protocol/SKILL.md"
+
+# ---------------------------------------------------------------- 主管
+[roles.supervisor]
+label = "主管（调度助手）"
+agent = "agents/bioinfo-supervisor.md"
+skill = "skills/bioinfo-supervisor/SKILL.md"
+protocol = true
+model_slot = "supervisor"
+types = ["gwas", "methylation", "somatic", "support"]
+
+# GWAS：不注入甲基化专属小节
+[roles.supervisor.trim.gwas]
+exclude = ["8.2 甲基化项目检查单与监控"]
+
+# 甲基化：不注入 GWAS 专属小节
+[roles.supervisor.trim.methylation]
+exclude = ["8.1 GWAS 项目"]
+
+# 体细胞突变 / 售前支持：整个"项目类型专属"父小节排除（子树一并排除）
+[roles.supervisor.trim.somatic]
+exclude = ["8. 项目类型专属（按需读）"]
+
+[roles.supervisor.trim.support]
+exclude = ["8. 项目类型专属（按需读）"]
+
+# ---------------------------------------------------------------- 执行体
+[roles.executor]
+label = "执行体"
+agent = "agents/bioinfo-executor.md"
+skill = "skills/bioinfo-executor/SKILL.md"
+protocol = true
+model_slot = "executor"
+types = ["gwas", "methylation", "somatic", "support"]
+
+[roles.executor.trim.gwas]
+exclude = [
+  "3. 甲基化（仅甲基化项目读）",
+  "5.3 甲基化专用",
+]
+
+[roles.executor.trim.methylation]
+exclude = [
+  "2. GWAS（仅 GWAS 项目读）",
+  "5.2 GWAS 专用",
+]
+
+[roles.executor.trim.somatic]
+exclude = [
+  "2. GWAS（仅 GWAS 项目读）",
+  "3. 甲基化（仅甲基化项目读）",
+  "5.2 GWAS 专用",
+  "5.3 甲基化专用",
+]
+
+[roles.executor.trim.support]
+exclude = [
+  "2. GWAS（仅 GWAS 项目读）",
+  "3. 甲基化（仅甲基化项目读）",
+  "5.2 GWAS 专用",
+  "5.3 甲基化专用",
+]
+
+# ---------------------------------------------------------------- 逐步审核
+[roles.audit-step]
+label = "审核1（逐步）"
+agent = "agents/bioinfo-audit-step.md"
+skill = "skills/bioinfo-audit-step/SKILL.md"
+protocol = true
+model_slot = "audit-step"
+types = ["gwas", "methylation", "somatic", "support"]
+
+[roles.audit-step.trim.gwas]
+exclude = ["甲基化审核基线"]
+
+[roles.audit-step.trim.methylation]
+exclude = ["各阶段独立复算样例（GWAS）"]
+
+[roles.audit-step.trim.somatic]
+exclude = [
+  "各阶段独立复算样例（GWAS）",
+  "甲基化审核基线",
+]
+
+[roles.audit-step.trim.support]
+exclude = [
+  "各阶段独立复算样例（GWAS）",
+  "甲基化审核基线",
+]
+
+# ---------------------------------------------------------------- 终审
+# 说明：终审手册的"3. 内容正确性与结果合理性（GWAS 关联；甲基化见 §4.5）"
+# 是跨类型混合小节（内部既有 GWAS 专项判据，也有与类型无关的"文件有效性"检查），
+# 按"只裁标题明确的类型专属小节"原则不裁；已在 docs/p0-acceptance.md 记录理由
+# 与"建议把文件有效性拆成独立小节"的待维护项。
+[roles.audit-final]
+label = "审核2（终审）"
+agent = "agents/bioinfo-audit-final.md"
+skill = "skills/bioinfo-audit-final/SKILL.md"
+protocol = true
+model_slot = "audit-final"
+types = ["gwas", "methylation", "somatic", "support"]
+
+[roles.audit-final.trim.gwas]
+exclude = ["4.5 甲基化审核基线"]
+
+[roles.audit-final.trim.methylation]
+exclude = []
+
+[roles.audit-final.trim.somatic]
+exclude = ["4.5 甲基化审核基线"]
+
+[roles.audit-final.trim.support]
+exclude = ["4.5 甲基化审核基线"]
+
+# ---------------------------------------------------------------- 不在移植范围
+# 运维诊断（原 `sysops` 角色）按用户 2026-12-29 决定**整体移出移植范围**：
+# 本清单不再有 sysops 条目，装配器不会产出 sysops prompt，矩阵为 4 角色 × 4 类型 = 16 格。
+# CLI 版仓库里的 agents/sysops.md、skills/sysops/ 保持原样（不在本仓库改动范围），只是不装配。

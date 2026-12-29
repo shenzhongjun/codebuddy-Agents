@@ -1,0 +1,6 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "bioinfo_team": "./src/bioinfo_team/graph/main.py:build_graph"
+  }
+}
