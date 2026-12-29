@@ -79,6 +79,9 @@ P1 的回归调整（只是断言跟着新行为走，功能没退化）：
 6. **新增夹具**：除简报列的 4 个剧本外，另加 `audit_reject_loop.toml`（C6）、`audit_magic.toml`（C4）、
    `audit_final_reject.toml` / `audit_final_loop.toml`（C8）、`audit_gap.toml`（C9 缺格），
    以及 `fixtures/project/deliverable/`、`fixtures/project/reference/deliverable/`（终审 diff 的期望集来源）。
+7. **`report_paths` 的键名**：简报写的是 `work_report`，P1 代码里一直是 `工作报告`（`is_finished` 靠它判断收工）。
+   按"字段名以 P1 代码为准"，保留 `工作报告`；新增的三类键按简报写成 `executor:<stage>:r<n>`、
+   `audit:step:<stage>:r<n>`、`audit:final:r<n>`。
 
 ## 6. 留给后面几期
 
