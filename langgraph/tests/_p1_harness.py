@@ -164,6 +164,13 @@ def all_audit_states(state_dir: Path) -> dict[str, dict]:
     return {thread: audit_values(state_dir, thread) for thread in audit_threads(state_dir)}
 
 
+def every_audit_checkpoint(state_dir: Path) -> list[dict]:
+    """审核库里**每一个** checkpoint（不只是每个 thread 的最新一条）。"""
+    from bioinfo_team.runtime import checkpointer
+
+    return checkpointer.dump_audit_values(state_dir)
+
+
 def brief_snapshots(project: Path) -> dict[str, str]:
     """项目里落盘的简报快照（相对路径 → 原始文本）。"""
     base = Path(project) / "workspace" / "audit_briefs"

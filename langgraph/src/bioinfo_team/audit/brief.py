@@ -56,8 +56,12 @@ def _clean_list(value: Any, *, name: str, limit: int) -> list[str]:
     return out
 
 
-def normalize(brief: dict[str, Any], *, own_brief: str = "") -> dict[str, Any]:
-    """校验并归一化审核简报。任何不合规都抛 BriefError（上层转成 audit_failed）。"""
+def normalize(brief: dict[str, Any], *, root: str | Path | None = None) -> dict[str, Any]:
+    """校验并归一化审核简报。任何不合规都抛 BriefError（上层转成 audit_failed）。
+
+    `baseline_paths` 会先按 `independence.normalize` 规范化（去 `./`、补目录尾 `/`、拒 `..`），
+    再过同一套读黑名单——和审核员实际读文件时用的是**同一个函数**，不存在两套口径。
+    """
     if not isinstance(brief, dict):
         raise BriefError(f"审核简报必须是对象，收到 {type(brief).__name__}")
     keys = set(brief)
@@ -67,7 +71,7 @@ def normalize(brief: dict[str, Any], *, own_brief: str = "") -> dict[str, Any]:
         missing = sorted(expected - keys)
         raise BriefError(f"审核简报必须恰好四个键 {list(BRIEF_KEYS)}；多出 {extra}、缺少 {missing}")
 
-    baseline = _clean_list(brief.get("baseline_paths"), name="baseline_paths", limit=MAX_PATHS)
+    raw_paths = _clean_list(brief.get("baseline_paths"), name="baseline_paths", limit=MAX_PATHS)
     checklist = _clean_list(brief.get("step_checklist"), name="step_checklist", limit=MAX_CHECKLIST)
     target_dir = str(brief.get("target_dir") or "").strip()
     project_type = str(brief.get("project_type") or "").strip()
@@ -78,10 +82,13 @@ def normalize(brief: dict[str, Any], *, own_brief: str = "") -> dict[str, Any]:
     if not project_type:
         raise BriefError("project_type 不能为空")
 
-    for path in baseline:
-        decision = independence.check_read(path, own_brief=own_brief)
+    baseline: list[str] = []
+    for path in raw_paths:
+        decision = independence.check_read(path, root=root)
         if not decision.allowed:
-            raise BriefError(f"baseline_paths 里的 {path!r} 命中审核读黑名单：{decision.reason}")
+            raise BriefError(f"baseline_paths 里的 {path!r} 不合规（{decision.rule}）：{decision.reason}")
+        if decision.path not in baseline:
+            baseline.append(decision.path)
 
     return {
         "baseline_paths": baseline,

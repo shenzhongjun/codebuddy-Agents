@@ -207,6 +207,7 @@ class FinalAudit(TypedDict):
 class AuditRun(TypedDict):
     """一次审核的台账条目（state 里只存路径 + 哈希，不存 prompt 全文与自由文本）。"""
 
+    run_id: str  # 父图 thread（`proj:<名>` 或 `proj:<名>#<n>`）：--new-run 后不复用旧审核
     family: str  # step | final
     stage_id: str
     round: int
@@ -274,11 +275,16 @@ def merge_unique_str(left: list[str], right: list[str]) -> list[str]:
 
 
 def merge_audit_runs(left: list[AuditRun], right: list[AuditRun]) -> list[AuditRun]:
-    """按 (family, stage_id, round) 去重追加：同一轮审核只留一条（重入/续跑不重复记账）。"""
-    merged: dict[tuple[str, str, int], AuditRun] = {}
-    order: list[tuple[str, str, int]] = []
+    """按 (run_id, family, stage_id, round) 去重追加：同一轮审核只留一条（重入/续跑不重复记账）。"""
+    merged: dict[tuple[str, str, str, int], AuditRun] = {}
+    order: list[tuple[str, str, str, int]] = []
     for item in list(left or []) + list(right or []):
-        key = (str(item.get("family", "")), str(item.get("stage_id", "")), int(item.get("round", 0) or 0))
+        key = (
+            str(item.get("run_id", "")),
+            str(item.get("family", "")),
+            str(item.get("stage_id", "")),
+            int(item.get("round", 0) or 0),
+        )
         if key not in merged:
             order.append(key)
         merged[key] = item
@@ -342,6 +348,7 @@ class StepAuditState(TypedDict, total=False):
     stage_id: str
     round: int
     findings: list[str]
+    findings_dropped: int  # 模型 findings 因超上限被丢掉的条数（diff 硬伤不占这个名额）
     evidence: list[str]
     blocked_reads: list[str]
     verdict: str

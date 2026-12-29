@@ -1,0 +1,119 @@
+# audit_final_reject3 剧本：三阶段；终审第 1 轮打回 → 只回最后一个阶段（stage3）返工 → 再终审通过（MF-6/C8）
+version = 1
+name = "audit_final_reject3"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核"]},
+  {"stage_id": "stage2", "name": "关联分析", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-two.sh"], "expected_artifacts": ["reports/stage2.md"],
+   "checklist": ["lambda 落在合理区间"]},
+  {"stage_id": "stage3", "name": "显著位点整理", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-three.sh"], "expected_artifacts": ["reports/stage3.md"],
+   "checklist": ["显著位点数与表一致"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 质控报告（mock）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 2
+text = "stage1 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage2 关联分析报告（mock）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+round = 1
+turn = 2
+text = "stage2 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage3 显著位点报告（第 1 轮）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+round = 1
+turn = 2
+text = "stage3 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+round = 2
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage3 显著位点报告（第 2 轮，按终审 findings 补正）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+round = 2
+turn = 2
+text = "stage3 按终审 findings 补正完毕"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable/d1.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+round = 1
+text = '''{"verdict": "打回", "findings": ["终审第 1 轮：显著位点表缺注释版本"], "evidence": ["deliverable/d1.tsv → 一致"]}'''
+
+[[responses]]
+node = "audit_final_verdict"
+round = 2
+text = '''{"verdict": "通过", "findings": [], "evidence": ["reports/stage3_r2.md → 注释版本已补"]}'''
+
+[[responses]]
+node = "write_report"
+text = "终审返工一轮后通过（三阶段，mock 小结）。"

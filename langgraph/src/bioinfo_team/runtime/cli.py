@@ -297,19 +297,24 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
 
     from bioinfo_team.audit import independence
 
-    blocked_probe = independence.check_read("reports/执行体_stage1.md")
-    allowed_probe = independence.check_read("inputs/notes.md")
-    blacklist_ok = (
-        not blocked_probe.allowed
-        and blocked_probe.rule == "blocked_read"
-        and allowed_probe.allowed
-    )
-    checks.append(_check(
-        "审核读黑名单生效",
-        blacklist_ok,
-        f"reports/执行体_stage1.md → {blocked_probe.rule or 'allow'}；"
-        f"inputs/notes.md → {'allow' if allowed_probe.allowed else allowed_probe.rule}",
-    ))
+    # 探针和审核员用的是同一个函数（含规范化），四个绕过形式都要被拒
+    probes = {
+        "reports/执行体_stage1.md": "reports/",
+        "./reports/stage1.md": "reports/（带 ./）",
+        "reports": "reports（目录）",
+        "reports/../reports/stage1.md": "reports/（带 ..）",
+        "supervisor/派活-stage1.md": "supervisor/",
+        "inputs/notes.md": "inputs/（允许）",
+    }
+    results: list[str] = []
+    blacklist_ok = True
+    for path, label in probes.items():
+        decision = independence.check_read(path)
+        expect_allow = label.endswith("（允许）")
+        if decision.allowed != expect_allow:
+            blacklist_ok = False
+        results.append(f"{label} → {'allow' if decision.allowed else decision.rule}")
+    checks.append(_check("审核读黑名单生效（含规范化）", blacklist_ok, "；".join(results)))
 
     checks.append(_check_script(args))
 

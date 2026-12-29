@@ -50,6 +50,22 @@ class AuditFailureCase(unittest.TestCase):
         self.assertIn("ModelError", err)
         self.assertFalse((proj / "reports" / "工作报告.md").exists())
 
+    def test_escalate_blocks_and_is_never_pass(self) -> None:
+        """MF-5：升级不得当通过 → blocked + 退出码 1 + blocker escalate:<stage>。"""
+        code, err, proj, state = self._run("audit_escalate.toml")
+        self.assertEqual(code, 1, f"升级必须退出 1：{err}")
+        self.assertEqual(state["stage_runtime"]["status"], "blocked")
+        blockers = [item for item in state["blockers"] if not item.startswith("ambiguity:")]
+        self.assertIn("escalate:stage1", blockers)
+        self.assertNotIn("final_audit", state, "升级不该走到终审")
+
+        names = {path.name for path in (proj / "reports").iterdir() if path.is_file()}
+        self.assertNotIn("工作报告.md", names, "升级时不许有收工报告")
+        self.assertIn("工作报告-未完成.md", names)
+        audit_report = (proj / "reports" / "审核1-stage1-r1.md").read_text(encoding="utf-8")
+        self.assertIn("升级", audit_report.splitlines()[0], "审核报告结论段要写升级")
+        self.assertIn("人工裁定", audit_report)
+
     def test_verdict_reject_without_findings_is_failure(self) -> None:
         with self.assertRaises(verdict_mod.VerdictError):
             verdict_mod.normalize({"verdict": "打回", "findings": [], "evidence": ["x"]})

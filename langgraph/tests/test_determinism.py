@@ -53,6 +53,8 @@ class DeterminismCase(unittest.TestCase):
             self.assertEqual(seq_a, seq_b, "响应哈希序列不一致")
             # 主图 13 次（需求 1 + 计划 1 + 执行体 10 + 报告 1）+ 审核汇总 4 条（3 轮逐步 + 1 轮终审）
             self.assertEqual(len(seq_a), 17, "P2 起 state.model_calls 应当是 17 条（审核子图只回汇总条）")
+            # MF-6：恢复"同一次运行里响应不许撞车"的原断言（e2e 剧本已按阶段区分审核结论文本）
+            self.assertEqual(len(set(seq_a)), len(seq_a), "同一次运行里响应不该重复到撞车")
             audit_calls = [call for call in state_a["model_calls"] if call["node"].startswith("audit:")]
             self.assertEqual(len(audit_calls), 4, "审核台账里要有 audit:<family> 的汇总调用记录")
             self.assertTrue(all(call["slot"] in ("audit-step", "audit-final") for call in audit_calls))

@@ -44,6 +44,36 @@ class FinalReworkCase(unittest.TestCase):
         self.assertIn(("final", 1, "打回"), verdicts)
         self.assertIn(("final", 2, "通过"), verdicts)
 
+    def test_target_stage_is_last_stage_in_three_stage_plan(self) -> None:
+        """MF-6：三阶段夹具，"最后阶段"可区分，明确断言 target_stage=stage3。"""
+        tmp = H.tmpdir()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        proj = H.copy_project(tmp_path)
+        with H.env(**H.standard_env(tmp_path, script="audit_final_reject3.toml")):
+            code, _out, err = H.run_cli([
+                "run", "--project", "demo", "--root", str(proj), "--type", "gwas",
+            ])
+            self.assertEqual(code, 0, f"三阶段终审返工一轮后应通过：{err}")
+            state = H.state_of(tmp_path / "state")
+            threads = H.audit_threads(tmp_path / "state")
+
+        rework = state["rework"]
+        self.assertEqual(rework["family"], "final")
+        self.assertEqual(rework["count"], 1)
+        self.assertEqual(rework["stage_id"], "stage3", "终审打回要回最后一个阶段")
+        self.assertEqual(rework["scope"], ["终审第 1 轮：显著位点表缺注释版本"])
+
+        names = {path.name for path in (proj / "reports").iterdir() if path.is_file()}
+        self.assertIn("stage3_r2.md", names, "返工的应当是 stage3")
+        self.assertNotIn("stage1_r2.md", names, "stage1 不该被返工")
+        self.assertNotIn("stage2_r2.md", names, "stage2 不该被返工")
+
+        step_rounds = sorted(item.split("::")[-1] for item in threads if "::step:stage3::" in item)
+        self.assertEqual(step_rounds, ["r1", "r2"], "只该重审 stage3")
+        self.assertEqual(len([item for item in threads if "::final::" in item]), 2)
+        self.assertEqual(state["final_audit"]["verdict"], "通过")
+
     def test_final_rework_exhausted(self) -> None:
         tmp = H.tmpdir()
         self.addCleanup(tmp.cleanup)

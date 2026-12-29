@@ -75,5 +75,43 @@ class FinalDiffCase(unittest.TestCase):
         self.assertEqual(state["final_audit"]["verdict"], "通过")
 
 
+    def test_diff_findings_survive_findings_limit(self) -> None:
+        """MF-3：25 条模型 findings 会按上限截断并上报，但 1 缺/1 多/1 空必须留下。"""
+        tmp = H.tmpdir()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        proj = H.copy_project(tmp_path)
+        (proj / "deliverable" / "d1.tsv").unlink()
+        (proj / "deliverable" / "evil.bin").write_bytes(b"\x00\x01")
+        (proj / "deliverable" / "d2.tsv").write_text("", encoding="utf-8")
+
+        with H.env(**H.standard_env(tmp_path, script="audit_many_findings.toml")):
+            code, _out, err = H.run_cli([
+                "run", "--project", "demo", "--root", str(proj), "--type", "gwas",
+                "--reference", str(proj / "reference"),
+            ])
+            self.assertEqual(code, 0, err)
+            thread = H.audit_thread(tmp_path / "state", "::final::r1")
+            values = H.audit_values(tmp_path / "state", thread)
+            state = H.state_of(tmp_path / "state")
+
+        findings = list(values.get("findings") or [])
+        dropped = int(values.get("findings_dropped") or 0)
+        self.assertEqual(dropped, 5, f"25 条模型 findings、上限 20 → 丢 5 条（实际 {dropped}）")
+        self.assertEqual(len(findings), 23, f"20 条模型 + 3 条 diff 硬伤 = 23（实际 {len(findings)}）")
+        for expected in (
+            "缺期望产物：deliverable/d1.tsv",
+            "交付目录里多出未声明文件：deliverable/evil.bin",
+            "文件 0 字节：deliverable/d2.tsv",
+        ):
+            self.assertIn(expected, findings, f"diff 硬伤被截掉了：{expected}")
+        self.assertEqual(state["final_audit"]["verdict"], "偏差")
+
+        report = (proj / "reports" / "审核2-r1.md").read_text(encoding="utf-8")
+        self.assertIn("另有 5 条", report, "报告要写明被截断的条数")
+        for expected in ("deliverable/d1.tsv", "deliverable/evil.bin", "0 字节"):
+            self.assertIn(expected, report)
+
+
 if __name__ == "__main__":
     unittest.main()

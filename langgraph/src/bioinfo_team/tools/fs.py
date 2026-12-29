@@ -74,20 +74,45 @@ def _read(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult
     target, failure = _resolve(args, ctx, profile)
     if failure:
         return failure
+    if target.is_dir():
+        # 目录不读正文：给结构化拒绝，交给上层记 blocked_read / 换 fs.list
+        return ToolResult(False, error=f"{_rel(target, ctx)} 是目录，fs.read 只读文件", rule="not_a_file")
     if not target.is_file():
         return ToolResult(False, error=f"{_rel(target, ctx)} 不是文件", rule="not_a_file")
-    data = target.read_bytes()[:READ_LIMIT_BYTES]
-    text = data.decode("utf-8", errors="replace")
-    head = text.splitlines()[:20]
+    try:
+        digest = hashlib.sha256()
+        size = 0
+        with open(target, "rb") as handle:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                size += len(chunk)
+        with open(target, "rb") as handle:
+            body = handle.read(READ_LIMIT_BYTES).decode("utf-8", errors="replace")
+    except OSError as exc:
+        return ToolResult(False, error=f"{_rel(target, ctx)} 读不了：{exc}", rule="unreadable")
+    head = body.splitlines()[:20]
+    truncated = size > READ_LIMIT_BYTES
     return ToolResult(
         True,
-        text=f"{_rel(target, ctx)} 前 {len(head)} 行",
-        data={"path": _rel(target, ctx), "head": head, "truncated": target.stat().st_size > READ_LIMIT_BYTES},
+        text=f"{_rel(target, ctx)} size={size} sha256={digest.hexdigest()[:16]}…（截断={truncated}）",
+        data={
+            "path": _rel(target, ctx),
+            "content": body,
+            "head": head,
+            "size": size,
+            "truncated": truncated,
+            # digest 一律对**整个文件**算 sha256，不是只算前 N 行
+            "sha256": digest.hexdigest(),
+        },
     )
 
 
 SPECS = (
     ToolSpec("fs.list", "列目录（只读）", {"path": "相对项目根的目录"}, _list),
     ToolSpec("fs.stat", "看文件大小与 sha256（只读）", {"path": "相对项目根的文件"}, _stat),
-    ToolSpec("fs.read", "读文件开头（只读，最多 20 行进上下文）", {"path": "相对项目根的文件"}, _read),
+    ToolSpec("fs.read", "读文件正文（只读，正文最多 4KiB 进上下文，sha256 按整文件算）",
+            {"path": "相对项目根的文件"}, _read),
 )

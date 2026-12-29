@@ -60,7 +60,7 @@ class AuditContext:
     ctx: Any  # runtime.runner.RunContext
     stage_id: str
     round_no: int
-    own_brief: str = ""
+    parent_thread: str = ""
     deliverable_dir: str = "deliverable"
     findings_limit: int = 20
     report_max_kb: int = 64
@@ -112,7 +112,7 @@ def bind(fn, cfg: AuditContext):
 
 def open_brief(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     """确定性：校验四键 → 落盘快照 → 预分配报告路径。模型不参与。"""
-    normalized = brief_mod.normalize(state.get("brief") or {}, own_brief=cfg.brief_path)
+    normalized = brief_mod.normalize(state.get("brief") or {}, root=cfg.ctx.project_root)
     rel, sha = brief_mod.write_snapshot(
         cfg.ctx.project_root,
         normalized,
@@ -129,28 +129,48 @@ def open_brief(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
         "brief_path": rel,
         "brief_sha256": sha,
         "findings": [],
+        "findings_dropped": 0,
         "evidence": [],
         "blocked_reads": [],
     }
 
 
 def _deterministic_evidence(cfg: AuditContext, brief: dict[str, Any], blocked: list[str]) -> list[str]:
-    """框架自己先取一轮证：基线路径逐个 stat，交付目录列一遍。保证"依据"段永不为空。"""
+    """框架自己先取一轮证：基线路径逐个 stat、交付目录列一遍。保证"依据"段永不为空。"""
+    root = cfg.ctx.project_root
     evidence: list[str] = []
     for rel in list(brief.get("baseline_paths") or [])[:6]:
-        decision = independence.check_read(rel, own_brief=cfg.brief_path)
+        decision = independence.check_read(rel, root=root)
         if not decision.allowed:
             blocked.append(f"{rel}（{decision.rule}: {decision.reason}）")
             evidence.append(f"拒绝读取 {rel} → {decision.rule}")
             continue
-        result = tools_registry.execute("fs.stat", {"path": rel}, cfg.ctx, cfg.profile)
-        evidence.append(f"fs.stat {rel} → {result.digest()[:160]}")
-    listed = tools_registry.execute("fs.list", {"path": cfg.deliverable_dir}, cfg.ctx, cfg.profile)
-    evidence.append(f"fs.list {cfg.deliverable_dir}/ → {listed.digest()[:160]}")
-    for rel in list(cfg.expected_artifacts)[:6]:
-        result = tools_registry.execute("fs.stat", {"path": rel}, cfg.ctx, cfg.profile)
-        evidence.append(f"fs.stat {rel} → {result.digest()[:160]}")
+        result = tools_registry.execute("fs.stat", {"path": decision.path}, cfg.ctx, cfg.profile)
+        evidence.append(f"fs.stat {decision.path} → {result.digest()[:160]}")
+    listed_decision = independence.check_read(f"{cfg.deliverable_dir}", root=root)
+    if listed_decision.allowed:
+        listed = tools_registry.execute("fs.list", {"path": listed_decision.path}, cfg.ctx, cfg.profile)
+        evidence.append(f"fs.list {listed_decision.path} → {listed.digest()[:160]}")
+    else:
+        evidence.append(f"交付目录 {cfg.deliverable_dir}/ 不可列：{listed_decision.rule}")
     return evidence
+
+
+MAX_TOOL_CONTENT = 2000
+
+
+def _tool_message(name: str, result: Any) -> str:
+    """工具结果回灌给模型：`fs.read` 把正文带进上下文（state 只留路径 + 哈希 + 前 20 行）。"""
+    body = result.data.get("content") if isinstance(getattr(result, "data", None), dict) else None
+    if body:
+        flag = "已截断" if result.data.get("truncated") else "完整"
+        digest = str(result.data.get("sha256", ""))[:16]
+        return (
+            f"工具 {name} 结果：{result.text}\n"
+            f"正文（{flag}，整文件 sha256={digest}…，最多 {MAX_TOOL_CONTENT} 字进上下文）：\n"
+            f"{str(body)[:MAX_TOOL_CONTENT]}"
+        )
+    return f"工具 {name} 结果：{result.digest()}"
 
 
 def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
@@ -196,7 +216,7 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
             name = str(item.get("name", ""))
             args = dict(item.get("args") or {})
             path = str(args.get("path", "") or "")
-            decision = independence.check_read(path, own_brief=cfg.brief_path)
+            decision = independence.check_read(path, root=cfg.ctx.project_root)
             if not decision.allowed:
                 blocked.append(f"{path}（{decision.rule}: {decision.reason}）")
                 evidence.append(f"拒绝读取 {path} → 规则 {decision.rule}")
@@ -205,9 +225,11 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
                     "content": f"工具 {name} 结果：denied: {decision.reason}（规则 {decision.rule}）",
                 })
                 continue
+            if decision.path and path != decision.path:
+                args["path"] = decision.path
             result = tools_registry.execute(name, args, cfg.ctx, cfg.profile)
-            evidence.append(f"{name} {path} → {result.digest()[:160]}")
-            transcript.append({"role": "user", "content": f"工具 {name} 结果：{result.digest()}"})
+            evidence.append(f"{name} {decision.path or path} → {result.digest()[:160]}")
+            transcript.append({"role": "user", "content": _tool_message(name, result)})
 
     return {
         "evidence": evidence[:MAX_EVIDENCE],
@@ -285,10 +307,14 @@ def audit_verdict(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     if cfg.family == "final":
         forced = diff_mod.findings_from(state.get("deliverable_diff") or {})
 
-    findings = list(normalized["findings"])
+    # MF-3：模型 findings 受上限约束（超出的只计数并上报），diff 硬伤**永不截断**
+    model_findings = list(normalized["findings"])
+    dropped = int(normalized.get("findings_dropped", 0) or 0)
+    findings = list(model_findings)
     for item in forced:
-        if item not in findings:
-            findings.append(item[: verdict_mod.MAX_FINDING_CHARS])
+        text = item[: verdict_mod.MAX_FINDING_CHARS]
+        if text not in findings:
+            findings.append(text)
 
     verdict = normalized["verdict"]
     if forced and verdict == "通过":
@@ -299,7 +325,8 @@ def audit_verdict(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     last_call = calls[-1] if calls else {}
     return {
         "verdict": verdict,
-        "findings": findings[: cfg.findings_limit],
+        "findings": findings,
+        "findings_dropped": dropped,
         "evidence": evidence,
         "prompt_hash": last_call.get("prompt_hash", ""),
         "response_sha256": last_call.get("response_sha256", ""),
@@ -345,6 +372,16 @@ def render_report(cfg: AuditContext, state: dict[str, Any]) -> str:
             lines.append(f"{index}. {item}")
     else:
         lines.append("（无）")
+    dropped = int(state.get("findings_dropped", 0) or 0)
+    if dropped:
+        lines.append(
+            f"\n（模型 findings 另有 {dropped} 条因超过上限 {cfg.findings_limit} 条未列入；"
+            f"清单级硬伤（缺件/多件/空文件）不受上限限制，已全部保留）"
+        )
+    if len(findings) > cfg.findings_limit:
+        lines.append(
+            f"\n（本次共 {len(findings)} 条，超出上限 {cfg.findings_limit} 条的是清单级硬伤，按规矩不截断）"
+        )
 
     if cfg.family == "final":
         diff = state.get("deliverable_diff") or {}
@@ -471,6 +508,7 @@ def run_audit(
         ctx=ctx,
         stage_id=stage_id,
         round_no=int(round_no),
+        parent_thread=str(getattr(ctx, "parent_thread", "") or ""),
         deliverable_dir=str(getattr(ctx, "audit_deliverable_dir", "deliverable") or "deliverable"),
         findings_limit=int(getattr(ctx, "audit_findings_limit", 20) or 20),
         report_max_kb=int(getattr(ctx, "audit_report_max_kb", 64) or 64),
@@ -480,12 +518,11 @@ def run_audit(
         requirement_items=list(requirement_items or []),
         audit_report_paths=list(audit_report_paths or []),
     )
-    cfg.own_brief = cfg.brief_path
 
     if family == "step":
-        thread_id = checkpointer.audit_step_thread_id(ctx.project_name, stage_id, round_no)
+        thread_id = checkpointer.audit_step_thread_id(cfg.parent_thread, stage_id, round_no)
     else:
-        thread_id = checkpointer.audit_final_thread_id(ctx.project_name, round_no)
+        thread_id = checkpointer.audit_final_thread_id(cfg.parent_thread, round_no)
 
     store = checkpointer.open_audit_store(ctx.state_dir)
     try:
@@ -515,7 +552,10 @@ def run_audit(
         "stage_id": stage_id,
         "round": int(round_no),
         "thread_id": thread_id,
+        "run_id": cfg.parent_thread,
         "verdict": str(values.get("verdict", "")),
+        "findings": list(values.get("findings") or []),
+        "findings_dropped": int(values.get("findings_dropped", 0) or 0),
         "findings": list(values.get("findings") or []),
         "evidence": list(values.get("evidence") or []),
         "blocked_reads": list(values.get("blocked_reads") or []),
@@ -537,12 +577,15 @@ def run_audit(
 # --------------------------------------------------------------------------- 父图节点
 
 
-def _find_run(state: dict[str, Any], family: str, stage_id: str, round_no: int) -> dict[str, Any] | None:
+def _find_run(
+    state: dict[str, Any], family: str, stage_id: str, round_no: int, run_id: str
+) -> dict[str, Any] | None:
     for item in state.get("audit_runs") or []:
         if (
             str(item.get("family")) == family
             and str(item.get("stage_id")) == stage_id
             and int(item.get("round", 0) or 0) == int(round_no)
+            and str(item.get("run_id", "")) == run_id
         ):
             return item
     return None
@@ -573,6 +616,7 @@ def _stage_round(state: dict[str, Any], stage_id: str) -> int:
 def _run_entry(result: dict[str, Any]) -> dict[str, Any]:
     """写进 state 的台账条目：只放路径 + 哈希 + 结论，不放 prompt 全文与自由文本。"""
     return {
+        "run_id": str(result.get("run_id", "")),
         "family": result["family"],
         "stage_id": result["stage_id"],
         "round": int(result["round"]),
@@ -631,7 +675,8 @@ def audit_step_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         return {}
     stage_id = str(runtime.get("stage_id", ""))
     round_no = int(runtime.get("round", 1) or 1)
-    if _find_run(state, "step", stage_id, round_no):
+    run_id = str(getattr(ctx, "parent_thread", "") or "")
+    if _find_run(state, "step", stage_id, round_no, run_id):
         return {}
 
     brief = projection.audit_brief(state)
@@ -705,7 +750,8 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     last_stage = str(stages[-1]["stage_id"]) if stages else ""
     final_count = _rework_count(state, "final", last_stage)
     round_no = final_count + 1
-    if _find_run(state, "final", last_stage, round_no):
+    run_id = str(getattr(ctx, "parent_thread", "") or "")
+    if _find_run(state, "final", last_stage, round_no, run_id):
         return {}
 
     expected: list[str] = []

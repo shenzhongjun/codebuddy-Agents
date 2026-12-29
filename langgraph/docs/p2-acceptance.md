@@ -2,6 +2,9 @@
 
 > 分支 `langgraph/p2`，基线是 P1 HEAD `7744313`。合并策略：不合并 master，P3 从本分支继续。
 > 本文件逐条记录 C1–C11 的结果、与 P1 的接口变更、与 P2 简报的差异，以及"本轮 0 次真模型调用"的证据。
+>
+> **2026-12-30 二审"不通过"后按 MF-1..MF-6 整改，整改记录追加在文末「7. 审核整改」。**
+> 前六节里与整改冲突的描述（黑名单只放行 `reports/工作报告*`、"自己那份 brief 例外"）以第 7 节为准。
 
 ## 1. 这一轮做了什么
 
@@ -90,3 +93,94 @@ P1 的回归调整（只是断言跟着新行为走，功能没退化）：
 - P4：终审数值重算与 `sample_consistency`（`final_audit.numbers` 本期恒为空对象）；真管线/SLURM/marker/watch。
 - 接真审核的前置条件（写死在闸门报错里）：跨 provider 决策、prompt 长度实测、单次成本记录；届时只改
   `config/models.toml` + 去掉 `RunContext.build()` 里的闸门，不动节点代码。
+
+## 7. 审核整改（二审"不通过"后的 MF-1..MF-6）
+
+二审结论：不通过。六条 must-fix 全部改完，`Ran 145 tests ... OK`（比整改前多 9 个用例）。
+整改仍然全程 `provider=mock`，0 次真模型调用。
+
+### MF-1 黑名单可绕过（高）—— 已修
+
+- 修在哪：`audit/independence.py`（新增 `normalize()`，`check_read()` 全部走它）、
+  `graph/audit/nodes.py`（取证与工具调用都传 `root=项目根`）、`audit/brief.py`（`normalize(root=...)`）、
+  `runtime/cli.py`（doctor 探针用同一函数、覆盖四种绕过形式）。
+- 判定顺序：反斜杠转 `/` → 折叠 `//` → 去 `./` → 拒绝绝对路径/盘符/`~` → 拒绝任何 `..` →
+  有项目根时 `realpath` 比对（防符号链接逃逸）、目录补尾 `/` → 再按前缀判黑名单。
+- 黑名单（收紧了）：`reports/`（**只**放行 `reports/工作报告.md` 一个文件）、`supervisor/`、`workspace/`
+  （含 `audit_briefs/`，连自己那份也不放行）、凭据类路径。目录本身（`reports`、`reports/`）同样拒。
+- `fs.read` 对目录返回结构化拒绝（`rule=not_a_file`），不抛未捕获异常。
+- 证据：`test_independence_tools.py::BlacklistUnitCase::{test_bypass_forms_are_rejected,
+  test_normalize_returns_canonical_path, test_own_brief_is_no_longer_exempt,
+  test_read_directory_is_structured_refusal}`；doctor 实测输出：
+  `reports/ → blocked_read；reports/（带 ./） → blocked_read；reports（目录） → blocked_read；
+  reports/（带 ..） → path_outside_project；supervisor/ → blocked_read；inputs/（允许） → allow`。
+- 复现：`PYTHONPATH=src python -m bioinfo_team.runtime.cli doctor | grep 黑名单`
+
+### MF-2 `fs.read` 正文不进上下文（高）—— 已修
+
+- 修在哪：`tools/fs.py`（`_read` 返回 `content` / `truncated` / `size` / `sha256`，
+  `sha256` 用**流式**对整文件算，正文只截前 4KiB）；`graph/audit/nodes.py::_tool_message`
+  （把正文回灌给模型，最多 2000 字进上下文）。
+- state 仍然只有 path + sha256 + 前 20 行：证据行只记 `工具 路径 → 摘要`，正文只走 prompt，不落 state。
+- C4 的 0 泄漏现在完全靠黑名单（正文确实进过上下文，标记仍进不了审核库）。
+- 证据：`test_independence_tools.py::ReadToolCase::test_read_returns_content_and_full_file_digest`
+  （正文在、`truncated=true`、`sha256 == 整文件 sha256`）、
+  `::BlacklistInGraphCase::test_inspect_sees_allowed_file_body`（模型入参里能看到 `正文（` 与 `整文件 sha256=`，
+  执行体报告那条仍是 `denied`）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_independence_tools -v`
+
+### MF-3 findings 截断丢 diff 硬伤（高）—— 已修
+
+- 修在哪：`graph/audit/nodes.py::audit_verdict`（模型 findings 按上限截断并记 `findings_dropped`；
+  diff 硬伤**追加在截断之后**，永不参与截断）、`render_report`（报告里写明被截多少条）、
+  `runtime/state.py`（`StepAuditState.findings_dropped`）。
+- 口径：`findings_limit=20` 只约束模型 findings；清单级硬伤超出上限也全留，并在报告里注明。
+- 证据：`test_final_diff.py::test_diff_findings_survive_findings_limit`（25 条模型 findings + 1 缺/1 多/1 空 →
+  `findings_dropped=5`、findings 共 23 条、三条硬伤全在、报告含"另有 5 条"）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_final_diff -v`
+
+### MF-4 `--new-run` 复用旧审核（高）—— 已修
+
+- 修在哪：`runtime/checkpointer.py`（`audit_step_thread_id(parent_thread, …)` /
+  `audit_final_thread_id(parent_thread, …)`，线程名变成 `proj:<名>#<n>::step:<stage>::r<n>`）、
+  `runtime/runner.py`（`RunContext.parent_thread`，`execute()` 里按本轮 thread 赋值）、
+  `graph/audit/nodes.py`（`_find_run` 按 `run_id` 过滤；`AuditRun.run_id`；`merge_audit_runs` 的键加 `run_id`）。
+- 效果：`--new-run` 后审核 thread 落在新命名空间里，旧结果的"已完成"判断命中不了，必须真重跑。
+- 证据：`test_audit_idempotent.py::test_new_run_does_not_reuse_previous_audit`
+  （第一轮 4 个 thread 原样保留，第二轮新增 4 个 `#<n>::` thread，`audit_runs` 的 `run_id` 全为本轮前缀、
+  与第一轮零重叠、`checkpoint_id` 非空）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_audit_idempotent -v`
+
+### MF-5 升级无测试（中）—— 已补
+
+- 证据：`test_audit_failure.py::AuditFailureCase::test_escalate_blocks_and_is_never_pass`
+  （`audit_escalate.toml` 端到端：退出 1、`stage_runtime.status=blocked`、blocker `escalate:stage1`、
+  没有 `final_audit`、没有 `工作报告.md`、有 `工作报告-未完成.md`、审核报告结论段写"升级"）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_audit_failure -v`
+
+### MF-6 测试偏弱（中）—— 已加强
+
+- C4：改为扫**审核库里每一个 checkpoint**（`checkpointer.dump_audit_values`），不再只看每个 thread 的最新一条；
+  并断言 checkpoint 数 > thread 数（证明真的在扫历史）。
+  证据：`test_independence_context.py::test_magic_never_leaks`。
+- C5：在**执行体被调用的那一刻**用 spy 抓 `rework_scope`（`mock.patch.object(executor_mod, "executor", …)`），
+  断言第 1 次调用为空、第 2 次调用恰为那 2 条 findings，不再用最终 state 自证。
+  证据：`test_rework.py::ReworkOnceCase::test_c5_one_rework`。
+- C8：新增三阶段夹具 `audit_final_reject3.toml`，"最后阶段"可区分，明确断言
+  `rework.stage_id == "stage3"`、只重审 stage3（`r1`/`r2`）、`stage1_r2.md`/`stage2_r2.md` 都不存在。
+  证据：`test_final_rework.py::test_target_stage_is_last_stage_in_three_stage_plan`。
+- `test_determinism`：**已恢复**"同一次运行里响应不许撞车"的原断言（把 e2e 剧本的逐步审核结论按阶段区分，
+  使 17 条 `model_calls` 的 `response_sha256` 两两不同）；调用数断言仍为 17（主图 13 + 审核汇总 4），
+  并新增 `audit:<family>` 汇总条的环境检查。
+- 整改后用例数 136 → 145，全绿。
+
+### 整改期间的接口变化（补记）
+
+| 变化 | 说明 |
+| --- | --- |
+| `AuditRun.run_id` | 新增字段，值为父图 thread（`proj:<名>` 或 `proj:<名>#<n>`），用于 `--new-run` 隔离与台账过滤 |
+| `StepAuditState.findings_dropped` | 新增字段，模型 findings 被上限截掉的条数 |
+| `fs.read` 的 `data` | 新增 `content`/`sha256`/`size`；`truncated` 语义明确为"正文是否被 4KiB 截断" |
+| `independence.check_read` 签名 | 去掉 `own_brief`（改为一律拒绝 `audit_briefs/`），新增 `root=`（真实路径判定）；`Decision` 多一个 `path` |
+| `audit/brief.py::normalize` 签名 | `own_brief=` 改为 `root=`，`baseline_paths` 会被规范化后再存 |
+| 新夹具 | `audit_many_findings.toml`（MF-3）、`audit_final_reject3.toml`（MF-6/C8 三阶段） |

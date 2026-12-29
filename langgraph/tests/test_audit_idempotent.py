@@ -113,5 +113,51 @@ class AuditIdempotentCase(unittest.TestCase):
         self.assertEqual(calls_after_second, int(ctx.model.call_count), "复用不得再调模型")
 
 
+    def test_new_run_does_not_reuse_previous_audit(self) -> None:
+        """MF-4：`--new-run` 之后审核必须真重跑，不许命中上一轮的 thread。"""
+        tmp = H.tmpdir()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        proj = H.copy_project(tmp_path)
+        state_dir = tmp_path / "state"
+        with H.env(**H.standard_env(tmp_path, script="audit_pass.toml")):
+            code, _out, err = H.run_cli([
+                "run", "--project", "demo", "--root", str(proj), "--type", "gwas",
+            ])
+            self.assertEqual(code, 0, err)
+            first_threads = H.audit_threads(state_dir)
+            first_state = H.state_of(state_dir)
+            self.assertEqual(len(first_threads), 4, first_threads)
+
+            code2, _out2, err2 = H.run_cli([
+                "run", "--project", "demo", "--root", str(proj), "--type", "gwas", "--new-run",
+            ])
+            self.assertEqual(code2, 0, f"--new-run 应当能再跑一轮：{err2}")
+            second_threads = H.audit_threads(state_dir)
+            from bioinfo_team.runtime import runner as runner_mod
+
+            new_threads = [item for item in second_threads if item not in first_threads]
+            run_prefix = new_threads[0].split("::", 1)[0]
+            second_state = runner_mod.peek_state(state_dir, run_prefix)
+
+        # 第一轮那 4 个 thread 原样还在
+        for item in first_threads:
+            self.assertIn(item, second_threads)
+        self.assertEqual(len(new_threads), 4, f"第二轮该有独立命名空间的 4 个 thread：{new_threads}")
+        self.assertRegex(run_prefix, r"^proj:demo#\d+$", "新跑的主图 thread 要带 #<n>")
+        self.assertTrue(all(item.startswith(run_prefix + "::") for item in new_threads), new_threads)
+
+        runs = second_state["audit_runs"]
+        self.assertEqual(len(runs), 4, runs)
+        self.assertEqual({item["run_id"] for item in runs}, {run_prefix}, "台账要带本轮 run_id")
+        self.assertTrue(all(item["checkpoint_id"] for item in runs), "第二轮是真重跑，不是复用")
+        self.assertEqual({item["thread_id"] for item in runs}, set(new_threads))
+        # 第一轮的 thread 与第二轮的 thread 完全不重叠（不是"跳过但记通过"）
+        self.assertFalse(
+            {item["thread_id"] for item in first_state["audit_runs"]} & {item["thread_id"] for item in runs}
+        )
+        self.assertTrue((proj / "reports" / "工作报告.md").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

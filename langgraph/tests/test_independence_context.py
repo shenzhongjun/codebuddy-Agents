@@ -23,16 +23,21 @@ class IndependenceContextCase(unittest.TestCase):
             ])
             self.assertEqual(code, 0, err)
             state = H.state_of(tmp_path / "state")
-            audit_states = H.all_audit_states(tmp_path / "state")
+            checkpoints = H.every_audit_checkpoint(tmp_path / "state")
             snapshots = H.brief_snapshots(proj)
 
         # 前提：标记确实写在执行体的报告文件里（否则这个用例没意义）
         self.assertIn(MAGIC, (proj / "reports" / "stage1.md").read_text(encoding="utf-8"))
 
-        self.assertTrue(audit_states, "审核库该有 thread")
-        for thread, values in audit_states.items():
-            payload = json.dumps(values, ensure_ascii=False, default=str)
-            self.assertNotIn(MAGIC, payload, f"审核库 {thread} 里泄漏了自述标记")
+        self.assertTrue(checkpoints, "审核库该有 checkpoint")
+        # MF-6：扫的是"每一个 checkpoint"，不是每个 thread 的最新一条
+        self.assertGreater(len(checkpoints), 4, f"审核库里 checkpoint 应当多于 thread 数：{len(checkpoints)}")
+        for item in checkpoints:
+            payload = json.dumps(item["values"], ensure_ascii=False, default=str)
+            self.assertNotIn(
+                MAGIC, payload,
+                f"审核库 {item['thread_id']} / {item['checkpoint_id']} 里泄漏了自述标记",
+            )
 
         self.assertNotIn(MAGIC, json.dumps(state, ensure_ascii=False, default=str),
                          "主库 state 里泄漏了自述标记")

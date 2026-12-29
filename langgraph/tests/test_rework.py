@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _p1_harness as H
 
+from bioinfo_team.nodes import executor as executor_mod
 from bioinfo_team.runtime import projection
 
 
@@ -20,10 +22,23 @@ class ReworkOnceCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         tmp_path = Path(tmp.name)
         proj = H.copy_project(tmp_path)
+        seen: list[dict] = []
+        real = executor_mod.executor
+
+        def spy(state, ctx):
+            view = projection.executor_view(state)
+            seen.append({
+                "stage_id": view["stage_id"],
+                "status": str((state.get("stage_runtime") or {}).get("status", "")),
+                "scope": list(view["rework_scope"]),
+            })
+            return real(state, ctx)
+
         with H.env(**H.standard_env(tmp_path, script="audit_reject.toml")):
-            code, _out, err = H.run_cli([
-                "run", "--project", "demo", "--root", str(proj), "--type", "gwas",
-            ])
+            with mock.patch.object(executor_mod, "executor", spy):
+                code, _out, err = H.run_cli([
+                    "run", "--project", "demo", "--root", str(proj), "--type", "gwas",
+                ])
             self.assertEqual(code, 0, f"返工一轮后应通过：{err}")
             state = H.state_of(tmp_path / "state")
             threads = H.audit_threads(tmp_path / "state")
@@ -37,9 +52,12 @@ class ReworkOnceCase(unittest.TestCase):
         self.assertIn("样本数复核", " ".join(scope))
         self.assertIn("位点数复核", " ".join(scope))
 
-        # 执行体收到的就是这 2 条（多一条少一条都算 bug）
-        view = projection.executor_view(state)
-        self.assertEqual(view["rework_scope"], scope)
+        # MF-6：在**调用执行体的那一刻**取证，不用最终 state 自证
+        rounds = [item for item in seen if item["stage_id"] == "stage1"]
+        self.assertEqual([item["status"] for item in rounds][:2], ["running", "rework"],
+                         f"执行体调用时机：{rounds}")
+        self.assertEqual(rounds[0]["scope"], [], "第 1 轮不该有返工范围")
+        self.assertEqual(rounds[1]["scope"], scope, "第 2 轮执行体收到的必须恰是那 2 条 findings")
 
         self.assertEqual(len(state["rework_history"]), 1)
         self.assertEqual(state["rework_history"][0]["count"], 1)

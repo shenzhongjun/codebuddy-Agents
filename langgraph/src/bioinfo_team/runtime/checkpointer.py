@@ -123,13 +123,15 @@ def run_thread_id(project_name: str, run_no: int | None) -> str:
     return f"{THREAD_PREFIX}{project_name}#{int(run_no)}"
 
 
-def audit_step_thread_id(project_name: str, stage_id: str, round_no: int) -> str:
-    """逐步审核的独立 thread：一轮审核一个 thread，返工换轮号就是新 thread。"""
-    return f"{THREAD_PREFIX}{project_name}{AUDIT_THREAD_SEP}step:{stage_id}{AUDIT_THREAD_SEP}r{int(round_no)}"
+def audit_step_thread_id(parent_thread: str, stage_id: str, round_no: int) -> str:
+    """逐步审核的独立 thread：**带上父图 thread 的 run 命名空间**（`--new-run` 后不复用旧审核）。"""
+    base = parent_thread or f"{THREAD_PREFIX}unknown"
+    return f"{base}{AUDIT_THREAD_SEP}step:{stage_id}{AUDIT_THREAD_SEP}r{int(round_no)}"
 
 
-def audit_final_thread_id(project_name: str, round_no: int) -> str:
-    return f"{THREAD_PREFIX}{project_name}{AUDIT_THREAD_SEP}final{AUDIT_THREAD_SEP}r{int(round_no)}"
+def audit_final_thread_id(parent_thread: str, round_no: int) -> str:
+    base = parent_thread or f"{THREAD_PREFIX}unknown"
+    return f"{base}{AUDIT_THREAD_SEP}final{AUDIT_THREAD_SEP}r{int(round_no)}"
 
 
 def audit_db_info(state_dir: str | Path) -> dict[str, Any]:
@@ -204,3 +206,25 @@ def peek_audit_values(state_dir: str | Path, thread_id: str) -> dict[str, Any]:
         if values.get("verdict"):
             return values
     return dict((getattr(items[0], "checkpoint", {}) or {}).get("channel_values") or {})
+
+
+def dump_audit_values(state_dir: str | Path) -> list[dict[str, Any]]:
+    """只读：把审核库里**每一个 checkpoint** 的 channel_values 全倒出来（C4 扫描用）。
+
+    返回 `[{"thread_id": ..., "checkpoint_id": ..., "values": {...}}, ...]`。
+    """
+    store = open_audit_store(state_dir)
+    out: list[dict[str, Any]] = []
+    try:
+        for thread_id in list_audit_threads(state_dir):
+            config = {"configurable": {"thread_id": thread_id}}
+            for item in store.saver.list(config):
+                checkpoint = getattr(item, "checkpoint", {}) or {}
+                out.append({
+                    "thread_id": thread_id,
+                    "checkpoint_id": str(checkpoint.get("id", "")),
+                    "values": dict(checkpoint.get("channel_values") or {}),
+                })
+    finally:
+        store.close()
+    return out

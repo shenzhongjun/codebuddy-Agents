@@ -1,23 +1,35 @@
-"""独立性锁 2：审核员的读黑名单（**按路径前缀判定，不按关键词**）。
+"""独立性锁 2：审核员的读黑名单（**先规范化路径，再按前缀判定**）。
 
 为什么要有这把锁：审核子图能读项目目录，如果它顺手读了执行体的阶段报告或主管的派活简报，
-就等于"照着执行体的自述打分"，独立性当场失效。这里把"审核员不许读什么"写成前缀规则，
-命中即拒，并把拒绝记成 `blocked_read`（进报告"未验证项"，不进 findings）。
+就等于"照着执行体的自述打分"，独立性当场失效。
 
-允许读：`inputs/`、`deliverable/`、`scripts/`、项目根下的散文件、以及自己那份 brief 快照。
-一律拒：`supervisor/`（派活简报）、`reports/`（执行体报告与历史审核报告，只有 `reports/工作报告*` 例外）、
-`workspace/`（命令日志与别人的 brief 快照）、凭据类路径、绝对路径与含 `..` 的路径。
+P2 整改（MF-1）后，判定顺序固定为：
+1. **规范化**：反斜杠转 `/`、去掉 `./`、折叠 `//`、拒绝绝对路径与 `..` 逃逸；
+   有项目根时用 `realpath` 比对（防符号链接逃逸），目录补尾 `/`；
+2. **黑名单**：`reports/`（只放行 `reports/工作报告.md` 一个文件）、`supervisor/`、
+   `workspace/`（含 `audit_briefs/`）、凭据类路径一律拒，记 `blocked_read`；
+3. 其余放行（`inputs/`、`deliverable/`、`scripts/`、项目根散文件、`skills/*/references/`）。
+
+注意：`reports`（目录，不带斜杠）与 `./reports/stage1.md`、`reports/../reports/x.md`
+都在第 1 步就被规范化/拒绝，绕不过去。
 """
 
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass
 
-# 命中即拒的前缀（相对项目根，统一用 / 分隔）
-BLOCK_PREFIXES = ("supervisor/", "workspace/")
-# reports/ 下唯一放行的前缀：收工报告本身
-REPORT_ALLOW_PREFIXES = ("reports/工作报告",)
+# 命中即拒的前缀（相对项目根，统一用 / 分隔，目录带尾 /）
+BLOCK_PREFIXES = (
+    "supervisor/",
+    "workspace/",
+    "audit_briefs/",
+)
+# reports/ 下唯一放行的文件（收工报告本身）
+REPORT_ALLOW_EXACT = ("reports/工作报告.md",)
 SECRET_HINTS = ("secrets.toml", ".ssh", "id_rsa", ".aws", ".netrc")
+ABS_WINDOWS_RE = re.compile(r"^[A-Za-z]:")
 
 
 @dataclass(frozen=True)
@@ -25,43 +37,92 @@ class Decision:
     allowed: bool
     rule: str
     reason: str
+    path: str = ""  # 规范化后的路径（拒绝时为空）
 
 
-def _normalize(path: str) -> str:
-    return str(path or "").strip().replace("\\", "/")
+def _clean(raw: str) -> str:
+    text = str(raw or "").strip().replace("\\", "/")
+    while "//" in text:
+        text = text.replace("//", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
 
 
-def check_read(path: str, *, own_brief: str = "", extra_forbidden: tuple[str, ...] = ()) -> Decision:
-    """审核员能不能读这个相对路径。`own_brief` 是自己那份快照（唯一放行的 workspace 文件）。"""
-    norm = _normalize(path)
-    if not norm:
-        return Decision(False, "empty_path", "路径为空")
-    if norm.startswith("/") or norm.startswith("~"):
-        return Decision(False, "path_outside_project", f"只接受项目内相对路径，拒绝 {norm!r}")
-    parts = [item for item in norm.split("/") if item]
+def normalize(path: str, *, root: str | os.PathLike[str] | None = None) -> tuple[str, str]:
+    """规范化成"项目内相对路径"。返回 (规范化路径, 拒绝规则)；规则为空表示通过。
+
+    有 `root` 时额外用 `realpath` 校验（防 `..`、防符号链接跳出项目目录），
+    并按真实文件类型给目录补尾 `/`；没有 `root` 时只做词法规范化。
+    """
+    text = _clean(path)
+    if not text:
+        return "", "empty_path"
+    if text.startswith("/") or text.startswith("~") or ABS_WINDOWS_RE.match(text):
+        return "", "path_outside_project"
+    parts = [item for item in text.split("/") if item]
     if ".." in parts:
-        return Decision(False, "path_outside_project", f"路径不许含 ..，拒绝 {norm!r}")
+        return "", "path_outside_project"
+    if not parts:
+        return "", "empty_path"
+    lexical = "/".join(parts)
+
+    if root is None:
+        return lexical, ""
+
+    base = os.path.realpath(str(root))
+    target = os.path.realpath(os.path.join(base, lexical))
+    if target != base and not target.startswith(base + os.sep):
+        return "", "path_outside_project"
+    if target == base:
+        return "", "empty_path"
+    rel = os.path.relpath(target, base).replace("\\", "/")
+    if os.path.isdir(target):
+        rel = rel + "/"
+    return rel, ""
+
+
+def check_read(
+    path: str,
+    *,
+    root: str | os.PathLike[str] | None = None,
+    extra_forbidden: tuple[str, ...] = (),
+) -> Decision:
+    """审核员能不能读这个路径。`root` 给了就按真实路径判（推荐），不给只做词法判。"""
+    norm, rule = normalize(path, root=root)
+    if rule:
+        reason = {
+            "empty_path": "路径为空或指向项目根",
+            "path_outside_project": f"只接受项目内相对路径且不许含 ..，拒绝 {str(path)!r}",
+        }.get(rule, "路径不合规")
+        return Decision(False, rule, reason)
 
     lowered = norm.lower()
     for hint in SECRET_HINTS:
         if hint in lowered:
             return Decision(False, "secret_path", f"拒绝读凭据类路径 {norm!r}")
 
-    if own_brief and norm == _normalize(own_brief):
-        return Decision(True, "", "自己的审核简报快照")
-
     for prefix in extra_forbidden:
-        if prefix and norm.startswith(_normalize(prefix)):
-            return Decision(False, "blocked_read", f"{prefix} 属于执行体产物，审核员禁读")
+        cleaned = _clean(prefix)
+        if cleaned and norm.startswith(cleaned):
+            return Decision(False, "blocked_read", f"{cleaned} 属于执行体产物，审核员禁读")
 
+    if norm.startswith("reports/") or norm == "reports":
+        if norm in REPORT_ALLOW_EXACT:
+            return Decision(True, "", "收工报告可以读", norm)
+        return Decision(
+            False, "blocked_read",
+            "reports/ 下只放行 reports/工作报告.md（执行体报告与历史审核报告一律禁读）",
+        )
+
+    head = norm.split("/", 1)[0]
     for prefix in BLOCK_PREFIXES:
-        if norm.startswith(prefix):
-            where = "派活简报" if prefix == "supervisor/" else "运行期日志/他人简报快照"
+        if head == prefix.rstrip("/"):
+            where = {
+                "supervisor/": "派活简报",
+                "workspace/": "运行期日志/他人的简报快照",
+                "audit_briefs/": "审核简报快照",
+            }[prefix]
             return Decision(False, "blocked_read", f"{prefix} 是{where}，审核员禁读")
 
-    if norm.startswith("reports/"):
-        if norm.startswith(REPORT_ALLOW_PREFIXES):
-            return Decision(True, "", "收工报告可以读")
-        return Decision(False, "blocked_read", "reports/ 下除工作报告外一律禁读（执行体报告与历史审核报告）")
-
-    return Decision(True, "", "项目输入/交付目录，允许读")
+    return Decision(True, "", "项目输入/交付目录，允许读", norm)

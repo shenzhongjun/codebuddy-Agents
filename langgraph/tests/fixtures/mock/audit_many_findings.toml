@@ -1,0 +1,96 @@
+# audit_many_findings 剧本：单阶段；终审一次给 25 条模型 findings（> 上限 20），
+# 同时交付目录里被人为造出 1 缺 / 1 多 / 1 空 → diff 三条硬伤必须都留在 findings 里（MF-3）
+version = 1
+name = "audit_many_findings"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 报告（mock）\n\n- 样本数：500\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+round = 1
+turn = 2
+text = "stage1 完成"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+round = 1
+text = '''
+{"verdict": "偏差", "evidence": ["deliverable/ → 清单对账见 diff"],
+ "findings": [
+  "第01条：样本入排标准未逐条回填",
+  "第02条：质控阈值未写清来源",
+  "第03条：位点表版本未标注",
+  "第04条：批次效应未评估",
+  "第05条：性别核对未记录",
+  "第06条：重复样本未标注",
+  "第07条：缺失率阈值未说明",
+  "第08条：HWE 过滤阈值未说明",
+  "第09条：MAF 阈值未说明",
+  "第10条：lambda 只给点估计",
+  "第11条：PCA 前 10 主成分未贴图",
+  "第12条：亲缘过滤未记录",
+  "第13条：表型编码未核对",
+  "第14条：协变量清单未给全",
+  "第15条：回归模型未写公式",
+  "第16条：显著位点注释未给版本",
+  "第17条：QQ 图未说明抽样",
+  "第18条：曼哈顿图阈值未标注",
+  "第19条：结果表列名未对照字典",
+  "第20条：交付说明未写复现命令",
+  "第21条：日志未归档",
+  "第22条：中间文件未清理说明",
+  "第23条：随机种子未记录",
+  "第24条：软件版本未写全",
+  "第25条：结论段缺局限说明"
+ ]}
+'''
+
+[[responses]]
+node = "write_report"
+text = "终审给了偏差（mock 小结）。"

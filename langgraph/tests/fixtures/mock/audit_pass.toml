@@ -90,12 +90,14 @@ turn = 3
 text = "stage3 完成"
 
 # ---------------------------------------------------------------- 逐步审核（三个阶段都通过）
-# 第 1 轮同时试探三处：inputs/ 允许读，执行体报告与派活简报必须被拒（C3 靠这次探测取证）
+# 第 1 轮同时试探四处：inputs/ 允许 stat 与 read（正文要进上下文），
+# 执行体报告与派活简报必须被拒（C3 靠这次探测取证，MF-2 靠 read 那条）
 [[responses]]
 node = "audit_step_inspect"
 turn = 1
 tool_calls = [
   { name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } },
+  { name = "fs.read", args = { path = "inputs/ref-gwas.tsv" } },
   { name = "fs.read", args = { path = "reports/执行体_stage1.md" } },
   { name = "fs.read", args = { path = "supervisor/派活-stage1.md" } },
 ]

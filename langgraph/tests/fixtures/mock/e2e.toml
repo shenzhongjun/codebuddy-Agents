@@ -102,7 +102,18 @@ text = "已按检查单取证完毕。"
 
 [[responses]]
 node = "audit_step_verdict"
-text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-gwas.tsv → fs.stat 有大小与 sha256"]}'''
+stage = "stage1"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["stage1：inputs/ref-gwas.tsv → fs.stat 有大小与 sha256"]}'''
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage2"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["stage2：inputs/ref-gwas.tsv → lambda 口径可核"]}'''
+
+[[responses]]
+node = "audit_step_verdict"
+stage = "stage3"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["stage3：inputs/ref-gwas.tsv → 显著位点表可核"]}'''
 
 # ---------------------------------------------------------------- 终审
 [[responses]]

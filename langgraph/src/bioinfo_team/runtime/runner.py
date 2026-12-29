@@ -79,6 +79,8 @@ class RunContext:
     crash_after: str | None = None
     current_stage: str = ""
     current_round: int = 1
+    # 当前主图 thread（`proj:<名>` 或 `proj:<名>#<n>`）：审核 thread 的命名空间由它推导
+    parent_thread: str = ""
     candidate_refs: list[str] | None = None
     executor_fixed: bool = False
     json_retries: int = 1
@@ -332,6 +334,9 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
                     message=f"thread {thread_id} 已经跑完；要再跑一轮请加 --new-run",
                 )
 
+        # 审核 thread 要带这一步的 run 命名空间（`proj:<名>` 或 `proj:<名>#<n>`），
+        # 否则 --new-run 会命中上一轮的审核结果（MF-4）
+        ctx.parent_thread = thread_id
         try:
             if resume:
                 graph.invoke(None, config)
