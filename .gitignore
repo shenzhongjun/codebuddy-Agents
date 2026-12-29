@@ -1,7 +1,6 @@
 # 白名单模式：默认忽略所有，只同步明确列出的文件（双机统一）
 /*
 !/.gitignore
-!/settings.json
 !/statusline-command.sh
 !/sync.sh
 !/del-session.sh
@@ -11,6 +10,12 @@
 !/agents/
 !/skills/
 !/hooks/
+# agents/sysops.md 与 skills/sysops/ 自 2026-12-30 起不同步：本机运维手册各机自己维护
+# skills/somatic-variant-verification/ 自 2026-12-30 起不同步：公司机业务 skill，各机本地维护
+# （均已 git rm --cached 移出索引；公司机 pull 到对应提交前须先备份 somatic，见 SYNC.md 踩坑 10）
+/agents/sysops.md
+/skills/sysops/
+/skills/somatic-variant-verification/
 
 # langgraph/：LangGraph 移植代码（2026-12-29 P0 起）；手册真源仍是 agents/、skills/，代码内不复制手册正文
 !/langgraph/
@@ -21,7 +26,8 @@
 /langgraph/**/*.egg-info/
 /langgraph/**/secrets*
 # mcp.json 自 2026-12-21 起不同步：MCP 配置各机不同且可能含 token/凭据，各机本地维护
-# （已 git rm --cached 移出索引，工作区文件保留；公司机 pull 到该提交前须先备份，见 SYNC.md 踩坑 8）
+# settings.json 自 2026-12-30 起不同步：用户要求停止同步，两机各自维护
+# （均已 git rm --cached 移出索引，工作区文件保留；公司机 pull 到对应提交前须先备份，见 SYNC.md 踩坑 8）
 
 # 项目记忆（各启动目录的 memory/）不同步：各机自己的工作内容与项目级规则，各自维护
 # （2026-11-09 起；此前曾放行 projects/home-zhouyj/memory/，已移除）
