@@ -15,6 +15,7 @@ from typing import Any
 
 from ..models.base import ModelRaised
 from ..policy import paths as path_policy
+from ..runtime import projection
 from ..runtime.state import blocked_reasons, pending_questions
 from ..tools import reports
 from . import model_turn
@@ -82,18 +83,10 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         return mark_blocked(state, ctx)
 
     project = state.get("project") or {}
-    view = {
-        "project_name": project.get("name", ""),
-        "project_type": project.get("type", ""),
-        "requirement_items": (state.get("requirement") or {}).get("items", []),
-        "stages": [
-            {"stage_id": item.get("stage_id", ""), "name": item.get("name", "")}
-            for item in (state.get("plan") or {}).get("stages", [])
-        ],
-        "artifact_paths": [item["path"] for item in (state.get("artifacts") or [])],
-        "pending_questions": pending_questions(state),
-    }
-    response, call = model_turn(ctx, node="write_report", slot="supervisor", view=view)
+    view = projection.report_view(state, pending_questions(state))
+    response, call = model_turn(
+        ctx, node="write_report", slot="supervisor", view=view, brief="report"
+    )
     if response.raise_kind:
         raise ModelRaised(response.raise_kind, response.raise_detail)
 

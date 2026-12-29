@@ -170,6 +170,22 @@ class RunContext:
         """节点取 system prompt 的唯一入口（铁律 1：只来自装配器）。"""
         return self.bundle(role).bundle_text
 
+    def bundle_brief(self, name: str):
+        """裁剪档 bundle（清单 `[briefs.<name>]` 驱动），同样只来自装配器。"""
+        self._require_bound()
+        key = f"brief:{name}"
+        if key not in self._bundles:
+            self._bundles[key] = assembler.assemble_brief(
+                name,
+                self.project_type,
+                repo_root=self.repo_root,
+                manifest_path=self.manifest_path,
+            )
+        return self._bundles[key]
+
+    def system_prompt_brief(self, name: str) -> str:
+        return self.bundle_brief(name).bundle_text
+
     def warm_bundles(self) -> list[str]:
         """四个角色的 bundle 全部落盘到 `<state_dir>/prompts/<hash>/`，返回哈希清单。"""
         hashes: list[str] = []

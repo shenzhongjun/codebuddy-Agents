@@ -128,6 +128,17 @@ exclude = ["4.5 甲基化审核基线"]
 # 本清单不再有 sysops 条目，装配器不会产出 sysops prompt，矩阵为 4 角色 × 3 类型 = 12 格。
 # CLI 版仓库里的 agents/sysops.md、skills/sysops/ 保持原样（不在本仓库改动范围），只是不装配。
 
+# ---------------------------------------------------------------- 报告裁剪档（P1.6）
+# 只给 `write_report` 用：写小结不需要整份主管手册（实测 2.2 万 tokens 会撞端点超时）。
+# `keep` 是小节标题白名单（精确匹配，`__all__` 表示整份保留）；找不到标题即装配失败。
+[briefs.report]
+label = "报告小结（裁剪档）"
+sources = [
+  { file = "agents/bioinfo-supervisor.md", keep = ["__all__"] },
+  { file = "skills/bioinfo-supervisor/SKILL.md", keep = ["6. 汇总与完整工作报告（落盘）"] },
+  { file = "skills/bioinfo-team-protocol/SKILL.md", keep = ["5. 红线"] },
+]
+
 # ---------------------------------------------------------------- 类型范围
 # `somatic`（体细胞突变）与技能 `somatic-variant-verification` 不在本次移植范围
 # （用户 2026-12-30 决定）：types 只保留 gwas / methylation / support 三类，

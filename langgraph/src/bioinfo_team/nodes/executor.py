@@ -20,6 +20,8 @@ from ..runtime.state import EXECUTOR_MAX_TURNS
 from ..tools import registry
 from . import model_turn
 
+MAX_FIXED_REFS = 6
+
 STOP_RULES = (
     "tool_not_allowed",
     "unknown_arg",
@@ -97,7 +99,7 @@ def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         (item for item in (plan.get("stages") or []) if item.get("stage_id") == stage_id),
         {"stage_id": stage_id, "name": "", "baseline_refs": []},
     )
-    refs = [str(ref) for ref in (stage.get("baseline_refs") or [])][:3]
+    refs = [str(ref) for ref in (stage.get("baseline_refs") or [])][:MAX_FIXED_REFS]
 
     commands = ["pwd"] + [f"wc -l {ref}" for ref in refs] + [f"head -n 2 {ref}" for ref in refs[:2]]
 

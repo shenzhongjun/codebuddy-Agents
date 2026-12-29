@@ -322,6 +322,109 @@ def assemble(role: str, project_type: str, *, repo_root: Path,
     )
 
 
+def _parent_map(text: str) -> dict[str, set[str]]:
+    """标题 → 它所有祖先标题，用来判断"保留某小节时要连带保留哪些父级"。"""
+    _frontmatter, body = split_frontmatter(text)
+    _preamble, roots = parse_sections(body)
+    parents: dict[str, set[str]] = {}
+
+    def walk(section: "Section", chain: list[str]) -> None:
+        parents[section.title] = set(chain)
+        for child in section.children:
+            walk(child, chain + [section.title])
+
+    for root in roots:
+        walk(root, [])
+    return parents
+
+
+def assemble_brief(name: str, project_type: str, *, repo_root: Path,
+                   manifest_path: Path | None = None) -> RenderedBundle:
+    """裁剪档（brief）：只保留清单 `[briefs.<name>]` 里声明的文件与小节。
+
+    用途：像"写工作报告小结"这种只需要格式与红线的节点，不该带着整份主管手册去请求——
+    P1.6 实测 2.2 万 tokens 的 prompt 会撞上端点超时。
+    裁剪仍只看清单里的小节标题（`keep`），`__all__` 表示整份保留；
+    代码里不出现任何手册正文，声明了却找不到标题 → 直接失败。
+    """
+    manifest_path = Path(manifest_path) if manifest_path is not None else DEFAULT_MANIFEST
+    repo_root = Path(repo_root)
+    manifest = load_manifest(manifest_path)
+    manifest_bytes = manifest_path.read_bytes()
+
+    briefs = manifest.get("briefs") or {}
+    if name not in briefs:
+        raise AssemblyError(f"未知裁剪档：{name}（可选：{sorted(briefs)}）")
+    spec = briefs[name]
+    if project_type not in manifest["types"]:
+        raise AssemblyError(f"未知项目类型：{project_type}（可选：{manifest['types']}）")
+    entries = spec.get("sources") or []
+    if not entries:
+        raise AssemblyError(f"裁剪档 {name} 没有声明任何 sources")
+
+    segments: list[Segment] = []
+    trims: list[dict[str, object]] = []
+    sources: list[tuple[str, bytes]] = []
+    for entry in entries:
+        rel_path = entry.get("file")
+        keep = entry.get("keep")
+        if not rel_path or not isinstance(keep, list) or not keep:
+            raise AssemblyError(f"裁剪档 {name} 的 source 缺 file/keep：{entry}")
+        path = _resolve_source(repo_root, rel_path)
+        data = path.read_bytes()
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AssemblyError(f"源文件不是 UTF-8：{rel_path}") from exc
+        sources.append((rel_path, data))
+
+        keep_all = "__all__" in keep
+        present = _present_titles(text)
+        if not keep_all:
+            parents = _parent_map(text)
+            missing = [title for title in keep if title not in parents]
+            if missing:
+                raise AssemblyError(
+                    f"裁剪档 {name} 声明的小节在 {rel_path} 里找不到：{missing}；"
+                    f"手册改标题就必须同步改 manifest，不允许静默跳过。"
+                )
+            # 保留项 + 它们的祖先（祖先只带自身正文，其余子小节仍被排除）
+            needed: set[str] = set(keep)
+            for title in keep:
+                needed |= parents.get(title, set())
+            exclude = {title for title in present if title not in needed}
+        else:
+            exclude = set()
+        file_segments, file_trims = _render_file(rel_path, text, exclude, project_type)
+        for item in file_trims:
+            item["rule"] = f"brief.{name}"
+        segments.extend(file_segments)
+        trims.extend(file_trims)
+
+    chunks: list[str] = []
+    for seg in segments:
+        chunks.append(f"<!-- src: {seg.src} §{seg.title} -->\n")
+        chunks.append(seg.text)
+        chunks.append("\n\n")
+    bundle_text = "".join(chunks)
+
+    role = f"brief:{name}"
+    digest = hashing.bundle_hash(role, project_type, manifest_bytes, sources)
+    return RenderedBundle(
+        role=role,
+        project_type=project_type,
+        manifest_path=str(manifest_path),
+        manifest_version=int(manifest.get("manifest_version", 0)),
+        manifest_sha256=hashing.sha256_bytes(manifest_bytes),
+        segments=segments,
+        trims=trims,
+        sources=sources,
+        bundle_text=bundle_text,
+        hash=digest,
+        repo_root=repo_root,
+    )
+
+
 def build_provenance(bundle: RenderedBundle) -> dict:
     provenance = hashing.build_provenance(
         role=bundle.role,

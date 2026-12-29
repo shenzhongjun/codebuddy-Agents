@@ -119,6 +119,34 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
     }
 
 
+def report_view(state: ProjectState, pending_questions: list[str] | None = None) -> dict[str, Any]:
+    """收工报告节点的最小视图：计划摘要 + 产物清单 + 待确认项 + 报告骨架。
+
+    只给"写小结"用，故意不带命令明细、需求全文与手册正文（P1.6 超时教训）。
+    """
+    project = state.get("project") or {}
+    plan = state.get("plan") or {}
+    runtime = dict(state.get("stage_runtime") or {})
+    stages = []
+    for stage in plan.get("stages") or []:
+        stage_id = stage.get("stage_id", "")
+        same = runtime.get("stage_id") == stage_id
+        stages.append({
+            "stage_id": stage_id,
+            "name": stage.get("name", ""),
+            "status": runtime.get("status", "") if same else "",
+            "round": runtime.get("round", 0) if same else 0,
+        })
+    return {
+        "project_name": project.get("name", ""),
+        "project_type": project.get("type", ""),
+        "plan_summary": stages,
+        "artifact_paths": [item["path"] for item in (state.get("artifacts") or [])],
+        "pending_questions": list(pending_questions or []),
+        "report_skeleton": ["小结", "阶段", "产物", "执行过的命令", "需求口径", "待用户确认"],
+    }
+
+
 def audit_brief(state: ProjectState) -> dict[str, Any]:
     """审核子图的唯一输入：恰好四个键，不含 claims、不含执行体自述。"""
     plan = state.get("plan") or {}

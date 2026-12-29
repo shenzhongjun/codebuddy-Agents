@@ -125,6 +125,10 @@ class OpenAICompatModel(ChatModel):
         if request.tools:
             payload["tools"] = _tool_schema(request.tools)
             payload["tool_choice"] = "auto"
+        # 可选上限：只用于"要求短答复"的场景（P1.6 报告小结），不设就不发这个字段
+        max_tokens = os.environ.get("BIOINFO_TEAM_MAX_TOKENS")
+        if max_tokens:
+            payload["max_tokens"] = int(max_tokens)
         return payload
 
     def chat(self, request: ChatRequest) -> ChatResponse:

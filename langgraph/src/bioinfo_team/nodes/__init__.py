@@ -36,9 +36,11 @@ def model_turn(
     turn: int = 1,
     tools: list[dict[str, Any]] | None = None,
     extra_messages: list[dict[str, str]] | None = None,
+    brief: str | None = None,
 ) -> tuple[ChatResponse, ModelCall]:
+    system_content = ctx.system_prompt_brief(brief) if brief else ctx.system_prompt(SLOT_ROLE[slot])
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": ctx.system_prompt(SLOT_ROLE[slot])},
+        {"role": "system", "content": system_content},
         {"role": "user", "content": projection.render(view)},
     ]
     if extra_messages:
@@ -88,13 +90,14 @@ def model_json_turn(
     slot: str,
     view: dict[str, Any],
     retries: int = 1,
+    brief: str | None = None,
 ) -> tuple[Any, list[ModelCall]]:
     """要一份 JSON：解析失败最多重试 `retries` 次（每次都是一次真实调用，计入预算）。
 
     预算用完时适配器会抛 ModelError，这里不吞、不无限重试。
     """
     calls: list[ModelCall] = []
-    response, call = model_turn(ctx, node=node, slot=slot, view=view)
+    response, call = model_turn(ctx, node=node, slot=slot, view=view, brief=brief)
     calls.append(call)
     if response.raise_kind:
         raise ModelError(f"{response.raise_kind}: {response.raise_detail}")
@@ -112,6 +115,7 @@ def model_json_turn(
                 node=f"{node}:retry",
                 slot=slot,
                 view=view,
+                brief=brief,
                 extra_messages=[
                     {"role": "assistant", "content": (response.text or "")[:2000]},
                     {"role": "user", "content": RETRY_HINT},
