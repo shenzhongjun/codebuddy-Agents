@@ -10,6 +10,8 @@ from pathlib import Path
 
 import _p1_harness as H
 
+from bioinfo_team.runtime import runner as runner_mod
+
 
 class AuditIdempotentCase(unittest.TestCase):
     def test_crash_after_audit_then_resume(self) -> None:
@@ -174,6 +176,7 @@ class AuditIdempotentCase(unittest.TestCase):
             self.assertEqual(code1, 0, err1)
             first_audit = (reports / "审核1-stage1-r1.md").read_bytes()
             first_done = (reports / "工作报告.md").read_bytes()
+            first_stage = (reports / "stage1.md").read_bytes()
             first_state = H.state_of(state_dir)
             first_paths = dict(first_state["report_paths"])
 
@@ -191,18 +194,27 @@ class AuditIdempotentCase(unittest.TestCase):
                          "run2 不许覆盖 run1 的收工报告")
         self.assertEqual(first_paths["audit:step:stage1:r1"], "reports/审核1-stage1-r1.md")
         self.assertEqual(first_paths["工作报告"], "reports/工作报告.md")
+        # NF-2 边界：执行体阶段报告也按 run 分家，run1 那份一个字节都不许动
+        self.assertEqual((reports / "stage1.md").read_bytes(), first_stage,
+                         "run1 的 reports/stage1.md 被 run2 覆盖了")
 
         # run2 自己的报告带 __run2 后缀，且只有"未完成"那份
         names = {path.name for path in reports.iterdir() if path.is_file()}
         self.assertIn("审核1-stage1-r1__run2.md", names)
         self.assertIn("工作报告-未完成__run2.md", names)
+        self.assertIn("stage1__run2.md", names, "run2 的阶段报告要带 __run2")
         self.assertNotIn("工作报告__run2.md", names, "阻断轮绝不能写已完成报告")
+
+        # report_paths / status 指向的是当前 run 那份
+        run2_state = runner_mod.peek_state(state_dir, "proj:demo#1")
+        self.assertEqual(run2_state["report_paths"]["executor:stage1:r1"], "reports/stage1__run2.md")
 
         # status 看的是最新一轮，不能显示旧的"已完成"
         out = status[1]
         self.assertIn("run 2", out)
         self.assertIn("blocked", out)
         self.assertIn("工作报告-未完成__run2.md", out)
+        self.assertIn("stage1__run2.md", out)
 
 
 if __name__ == "__main__":

@@ -797,8 +797,11 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         return {}
 
     expected: list[str] = []
+    run_no = int(getattr(ctx, "run_no", 1) or 1)
     for stage in stages:
-        expected.extend(str(item) for item in (stage.get("expected_artifacts") or []))
+        for item in stage.get("expected_artifacts") or []:
+            # 第 2 轮起的 run 把阶段报告写到 `__run<n>` 名下，期望集要跟着换（NF-2 边界）
+            expected.append(path_policy.resolve_run_path(str(item), run_no))
     claim_paths = [
         str(path)
         for claim in (state.get("executor_claims") or {}).values()

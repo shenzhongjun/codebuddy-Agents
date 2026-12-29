@@ -58,7 +58,11 @@ def write_text(
 
 
 def _write_tool(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
-    rel_path = path_policy.stage_report_path(ctx.current_stage, int(getattr(ctx, "current_round", 1) or 1))
+    rel_path = path_policy.stage_report_path(
+        ctx.current_stage,
+        int(getattr(ctx, "current_round", 1) or 1),
+        int(getattr(ctx, "run_no", 1) or 1),
+    )
     content = str(args.get("content", ""))
     if not content.strip():
         return ToolResult(False, error="报告正文为空", rule="empty_content")

@@ -217,12 +217,19 @@ P1 的回归调整（只是断言跟着新行为走，功能没退化）：
   `工作报告-未完成.md` → `工作报告-未完成__run2.md`；简报快照同理 `…_r<n>__run2.json`。
 - `status` 默认看**最新一轮**（`find_thread` 取 run 序号最大的 thread），并在第一行标 `（run 2）`；
   阻断轮读到的是自己那份"未完成"报告，不会再拿上一轮的"已完成"充数。
-- 明确留下的边界（写在这里，不藏着）：执行体的阶段报告仍是 P1 命名 `reports/<stage>.md`，
-  第二轮会覆盖同名文件（P1 接口与 B 组断言都依赖这个名字，本轮不动）；审核报告、收工报告、简报快照都已按 run 分家。
+- **边界补齐（复跑前要求）**：执行体阶段报告也按 run 分家——第 2 轮起写 `reports/<stage>__run2.md`
+  （返工轮是 `reports/<stage>_r2__run2.md`），首轮保持 `reports/<stage>.md` 不动。
+  `report_paths` 的 `executor:<stage>:r<n>` 由实际写出的产物路径生成，因此天然指向当前 run；
+  `status` 看最新一轮，显示的也是当前 run 那份。plan 里的 `expected_artifacts` 仍是首发表述，
+  对账时由 `path_policy.resolve_run_path` 映射到当前 run 名（`validate_handoff` 认三种变体、
+  终审 diff 的期望集也按当前 run 解析）。
+- 明确留下的边界（写在这里，不藏着）：**没有**。
+  至此 `reports/` 下所有产物（阶段报告 / 审核报告 / 收工报告 / 未完成报告）与 `workspace/audit_briefs/` 快照
+  都按 run 分家，`--new-run` 与 `--force` 都不会覆盖其他 run 的文件。
 - 证据：`test_audit_idempotent.py::test_blocked_second_run_keeps_first_run_artifacts`
-  （run1 通过 → run2 `--new-run` 终审升级阻断：`审核1-stage1-r1.md` 与 `工作报告.md` **字节级不变**、
-  run2 产出 `审核1-stage1-r1__run2.md` 与 `工作报告-未完成__run2.md`、没有 `工作报告__run2.md`、
-  status 显示 `run 2` + `blocked`）。
+  （run1 通过 → run2 `--new-run` 终审升级阻断：`审核1-stage1-r1.md`、`工作报告.md`、`stage1.md` **三者字节级不变**；
+  run2 产出 `审核1-stage1-r1__run2.md`、`工作报告-未完成__run2.md`、`stage1__run2.md`，没有 `工作报告__run2.md`；
+  run2 state 的 `executor:stage1:r1` 指向 `reports/stage1__run2.md`；status 显示 `run 2` + `blocked` + 两个 run2 路径）。
 - 复现：`PYTHONPATH=src python -m unittest tests.test_audit_idempotent -v`
 
 ### M-3 终审升级零用例（中低）—— 已补
@@ -241,7 +248,7 @@ P1 的回归调整（只是断言跟着新行为走，功能没退化）：
 | `run.instance` | `RunInfo` 新增字段：本轮主库实例号（`uuid4`），随 state 落盘；名字避开禁用键 `token` |
 | `StepAuditState.main_instance` / `.run_id` | 新增两个通道，供复用判定与 stale 检测（仍不含 `executor_claims`） |
 | `AuditContext.run_no` | 新增：报告路径按 run 分家 |
-| `path_policy` | 新增 `done_report_path(run_no)`；`audit_step_report_path` / `audit_final_report_path` / `blocked_report_path` 加 `run_no` 参数 |
+| `path_policy` | 新增 `done_report_path(run_no)`、`resolve_run_path(path, run_no)`；`audit_step_report_path` / `audit_final_report_path` / `blocked_report_path` / `stage_report_path` 加 `run_no` 参数 |
 | `brief.write_snapshot` / `snapshot_path` | 加 `run_no`，第 2 轮起快照名带 `__run<n>` |
 | `checkpointer` | 新增 `run_no_of` / `drop_audit_thread` / `audit_stale_threads`；`find_thread` 改为取最新一轮 |
 | `status` | 多一列 `run_no`，首行显示 `（run n）` |

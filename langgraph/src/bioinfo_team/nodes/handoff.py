@@ -17,12 +17,14 @@ from ..policy import paths as path_policy
 from ..runtime.state import MAX_REWORK
 
 
-def _expected_variants(stage_id: str, path: str, round_no: int) -> list[str]:
-    """计划里写的是首发路径；返工轮允许用 `_r<n>` 那份顶替。"""
+def _expected_variants(stage_id: str, path: str, round_no: int, run_no: int = 1) -> list[str]:
+    """计划里写的是首发路径；返工轮认 `_r<n>`，第 2 轮起的 run 认 `__run<n>`（NF-2 边界）。"""
     variants = [path]
     try:
-        if path == path_policy.stage_report_path(stage_id):
-            variants.append(path_policy.stage_report_path(stage_id, round_no))
+        base = path_policy.stage_report_path(stage_id)
+        if path == base:
+            variants.append(path_policy.stage_report_path(stage_id, round_no, run_no))
+            variants.append(path_policy.stage_report_path(stage_id, 1, run_no))
     except path_policy.JailError:
         pass
     return variants
@@ -35,6 +37,7 @@ def validate_handoff(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
 
     stage_id = str(runtime.get("stage_id", ""))
     round_no = int(runtime.get("round", 1) or 1)
+    run_no = int(getattr(ctx, "run_no", 1) or 1)
     plan = state.get("plan") or {}
     stages = plan.get("stages") or []
     stage = next((item for item in stages if item.get("stage_id") == stage_id), None)
@@ -47,7 +50,7 @@ def validate_handoff(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     }
     missing = [
         path for path in expected
-        if not any(variant in produced for variant in _expected_variants(stage_id, path, round_no))
+        if not any(variant in produced for variant in _expected_variants(stage_id, path, round_no, run_no))
     ]
 
     claims = state.get("executor_claims") or {}

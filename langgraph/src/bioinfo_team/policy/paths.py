@@ -87,14 +87,28 @@ def resolve_write(root: str | Path, rel_path: str) -> Path:
     return candidate
 
 
-def stage_report_path(stage_id: str, round_no: int = 1) -> str:
-    """执行体阶段报告：首发 `reports/<stage>.md`，返工 `reports/<stage>_r<n>.md`（不覆盖首发）。"""
+def stage_report_path(stage_id: str, round_no: int = 1, run_no: int = 1) -> str:
+    """执行体阶段报告：首发 `reports/<stage>.md`，返工 `reports/<stage>_r<n>.md`（不覆盖首发）。
+
+    第 2 轮起的 run 再加 `__run<n>` 后缀，保证不覆盖首轮那几份（NF-2 边界）。
+    """
     check_stage_id(stage_id)
+    suffix = _run_suffix(run_no)
     if int(round_no) <= 1:
-        return f"reports/{stage_id}.md"
+        return f"reports/{stage_id}{suffix}.md"
     if int(round_no) > 9:
         raise JailError(f"round 超出范围：{round_no}")
-    return f"reports/{stage_id}_r{int(round_no)}.md"
+    return f"reports/{stage_id}_r{int(round_no)}{suffix}.md"
+
+
+def resolve_run_path(path: str, run_no: int = 1) -> str:
+    """把计划里的首发路径映射到"当前 run 实际会写的名字"（第 2 轮起加 `__run<n>`）。"""
+    if int(run_no or 1) == 1:
+        return path
+    match = re.match(r"^reports/(?P<stem>[A-Za-z0-9_]+?)(?P<round>_r\d+)?\.md$", str(path))
+    if not match:
+        return path
+    return f"reports/{match.group('stem')}{match.group('round') or ''}{_run_suffix(run_no)}.md"
 
 
 def _run_suffix(run_no: int) -> str:
