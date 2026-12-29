@@ -1,0 +1,13 @@
+# langgraph/ 本地的运行期与凭据文件（不随仓库同步）
+#
+# 为什么放在这里而不是根 .gitignore：根 .gitignore 用白名单模式且已放行 /langgraph/，
+# 这里再补一层"本目录专属"的排除，改动范围就只落在 langgraph/ 内。
+
+# 模型槽位配置：含 provider/base_url 等本机取值，不入仓；缺省时 CLI 会明确报缺哪一项
+src/bioinfo_team/config/models.toml
+
+# 运行期残留
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+secrets*.toml

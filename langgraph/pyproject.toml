@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bioinfo-team"
-version = "0.0.0+p0"
-description = "codebuddy-Agents 的 LangGraph 移植（P0：骨架、手册装配器、bundle 哈希）"
+version = "0.0.0+p1"
+description = "codebuddy-Agents 的 LangGraph 移植（P1：执行体闭环 + mock 模型）"
 requires-python = ">=3.11"
 dependencies = [
-  # 版本区间为 P0 起草值；精确锁定以 P0-01 在本地生成的锁文件为准（uv lock / requirements.lock）
+  # 版本区间为 P0 起草值；精确定值以本地环境为准（本地实测 langgraph 1.3.x / langgraph-checkpoint-sqlite 3.2.x）
   "langgraph>=0.2",
   "langgraph-checkpoint-sqlite>=2.0",
   "langchain-core>=0.3",
@@ -31,7 +31,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-bioinfo_team = ["config/*.toml", "prompts/*.toml", "policy/*.md"]
+bioinfo_team = ["config/*.toml", "prompts/*.toml", "policy/*.md", "policy/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

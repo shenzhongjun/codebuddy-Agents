@@ -1,0 +1,132 @@
+"""P1 验收公共夹具：复制假项目、隔离环境变量、跑 CLI、给仓库/项目拍哈希快照。
+
+原则：
+- 测试只用 `tests/fixtures/` 里的假项目与假剧本，不复制真实手册、不碰真实项目数据；
+- 每次跑都在临时目录里新建副本，保证 B8"零改动"可断言；
+- 环境变量全部走 `env()` 上下文，跑完还原，避免测试互相污染。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+DRAFT_ROOT = TESTS_DIR.parent
+REPO_ROOT = DRAFT_ROOT.parent  # 手册真源（含 agents/ 与 skills/）
+FIXTURES = TESTS_DIR / "fixtures"
+MOCK_DIR = FIXTURES / "mock"
+PROJECT_SRC = FIXTURES / "project"
+
+FAKE_NOW = "2026-12-30T00:00:00+08:00"
+API_KEY_SENTINEL = "sk-TEST-SENTINEL-NEVER-STORED"
+
+MANAGED_ENV = (
+    "BIOINFO_TEAM_REPO",
+    "BIOINFO_TEAM_STATE_DIR",
+    "BIOINFO_TEAM_PROVIDER",
+    "BIOINFO_TEAM_FAKE_NOW",
+    "BIOINFO_TEAM_MOCK_SCRIPT",
+    "BIOINFO_TEAM_API_KEY",
+    "BIOINFO_TEAM_BASE_URL",
+    "BIOINFO_TEAM_CRASH_AFTER",
+)
+
+
+@contextlib.contextmanager
+def env(**overrides):
+    """先清空所有托管变量，再按 overrides 设置；退出时逐项还原。"""
+    saved = {key: os.environ.get(key) for key in MANAGED_ENV}
+    try:
+        for key in MANAGED_ENV:
+            os.environ.pop(key, None)
+        for key, value in overrides.items():
+            if value is not None:
+                os.environ[key] = str(value)
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def standard_env(tmp_path: Path, script: str = "e2e.toml", **extra) -> dict:
+    base = {
+        "BIOINFO_TEAM_REPO": str(REPO_ROOT),
+        "BIOINFO_TEAM_STATE_DIR": str(tmp_path / "state"),
+        "BIOINFO_TEAM_PROVIDER": "mock",
+        "BIOINFO_TEAM_FAKE_NOW": FAKE_NOW,
+        "BIOINFO_TEAM_MOCK_SCRIPT": str(MOCK_DIR / script),
+        "BIOINFO_TEAM_API_KEY": API_KEY_SENTINEL,
+    }
+    base.update(extra)
+    return base
+
+
+def copy_project(tmp_path: Path, name: str = "proj") -> Path:
+    target = Path(tmp_path) / name
+    shutil.copytree(PROJECT_SRC, target)
+    return target
+
+
+def run_cli(argv: list[str]) -> tuple[int, str, str]:
+    """在进程内跑 CLI，返回 (退出码, stdout, stderr)。SystemExit 也转成退出码。"""
+    from bioinfo_team.runtime import cli as cli_mod
+
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli_mod.main(list(argv))
+    except SystemExit as exc:  # argparse / resolve_* 的显式退出
+        code = exc.code if isinstance(exc.code, int) else 1
+    return int(code), out.getvalue(), err.getvalue()
+
+
+def state_of(state_dir: Path, project: str = "demo") -> dict:
+    from bioinfo_team.runtime import checkpointer, runner
+
+    store = checkpointer.open_store(state_dir)
+    try:
+        thread = runner.find_thread(store, project)
+    finally:
+        store.close()
+    assert thread, f"{state_dir} 下找不到 {project} 的存档"
+    return runner.peek_state(state_dir, thread)
+
+
+def files_snapshot(root: Path, skip_names: set[str] | None = None) -> dict[str, str]:
+    """递归哈希：相对路径 → sha256（跳过 .git、__pycache__ 等噪声目录）。"""
+    skip = {"__pycache__", ".git", ".pytest_cache", ".venv"}
+    skip |= set(skip_names or ())
+    snapshot: dict[str, str] = {}
+    root = Path(root)
+    for path in sorted(root.rglob("*")):
+        if any(part in skip for part in path.relative_to(root).parts):
+            continue
+        if path.is_file():
+            snapshot[str(path.relative_to(root)).replace("\\", "/")] = hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+    return snapshot
+
+
+def tmpdir() -> tempfile.TemporaryDirectory:
+    return tempfile.TemporaryDirectory()
+
+
+def mermaid() -> str:
+    from bioinfo_team.graph import main as graph_main
+
+    return graph_main.mermaid()
+
+
+def json_out(text: str) -> dict:
+    return json.loads(text)

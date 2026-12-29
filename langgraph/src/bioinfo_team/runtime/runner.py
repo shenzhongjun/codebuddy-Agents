@@ -1,0 +1,368 @@
+"""运行上下文与 CLI 后端：一次 run / resume / status 的全部装配工作。
+
+分工：
+- `RunContext`：本次运行需要的一切（项目、模型、剧本、状态目录、手册根、force、崩溃注入、
+  bundle 缓存）。节点只拿到这个对象，不自己读环境变量、不自己拼 prompt。
+- `execute()`：开存档 → 编译图 → 判断"新跑还是续跑" → invoke → 结束判定（退出码 0/1）。
+- `status_dict()`：只读，不需要模型配置（用未绑定上下文编译图，只取 checkpoint 里的 state）。
+
+退出码：0 = 真做完；1 = 阻断/失败；2 = 用法或配置问题（缺 provider/model/key、剧本缺格等）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..graph import main as graph_main
+from ..graph import registry as graph_registry
+from ..models import registry as model_registry
+from ..models.base import ModelConfigError, ModelError
+from ..prompts import assemble as assembler
+from ..tools import registry as tools_registry
+from . import checkpointer
+from .state import (
+    RECURSION_LIMIT,
+    blocked_reasons,
+    is_blocked,
+    pending_questions,
+)
+
+ROLES = ("supervisor", "executor", "audit-step", "audit-final")
+MAX_STATUS_STAGES = 12
+
+
+class UsageError(RuntimeError):
+    """参数用法错误 → 退出码 2。"""
+
+    exit_code = 2
+
+
+@dataclass
+class RunContext:
+    project_root: Path | None = None
+    project_name: str = ""
+    project_type: str = ""
+    provider: str = ""
+    fake_now: str = ""
+    state_dir: Path | None = None
+    repo_root: Path | None = None
+    manifest_path: Path | None = None
+    model: Any = None
+    mode: str = "fresh"
+    force: bool = False
+    crash_after: str | None = None
+    current_stage: str = ""
+    counters: dict[str, int] = field(default_factory=dict)
+    _bundles: dict[str, Any] = field(default_factory=dict)
+    _bound: bool = True
+
+    # ------------------------------------------------------------------ 工厂
+
+    @classmethod
+    def unbound(cls) -> "RunContext":
+        """只够"看图 / 读存档"的上下文：任何真正跑节点的动作都会明确报错。"""
+        return cls(_bound=False)
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        project_root: str | Path,
+        project_name: str,
+        project_type: str,
+        provider: str | None,
+        script_path: str | None,
+        state_dir: str | Path,
+        repo_root: str | Path,
+        manifest_path: str | Path | None,
+        mode: str,
+        force: bool,
+        crash_after: str | None,
+    ) -> "RunContext":
+        root = Path(project_root).expanduser().resolve()
+        if not root.is_dir():
+            raise UsageError(f"项目根不存在或不是目录：{root}")
+        resolved = model_registry.resolve_model(provider, script_path=script_path)
+        model = resolved.build()  # mock 缺剧本/假钟、真 provider 缺 model/key 都在这里报
+        return cls(
+            project_root=root,
+            project_name=project_name,
+            project_type=project_type,
+            provider=resolved.provider,
+            fake_now=resolved.fake_now,
+            state_dir=Path(state_dir).expanduser(),
+            repo_root=Path(repo_root).expanduser().resolve(),
+            manifest_path=Path(manifest_path).expanduser() if manifest_path else None,
+            model=model,
+            mode=mode,
+            force=force,
+            crash_after=crash_after,
+        )
+
+    # ------------------------------------------------------------------ 断言
+
+    def _require_bound(self) -> None:
+        if not self._bound:
+            raise UsageError(
+                "未绑定运行上下文：这里只支持看图/读存档。"
+                "要真正跑流程请用 `bioinfo-team run ...` 或 `bioinfo-team resume ...`。"
+            )
+
+    @property
+    def graph_version(self) -> str:
+        return graph_registry.GRAPH_VERSION
+
+    def bump(self, name: str) -> int:
+        self.counters[name] = self.counters.get(name, 0) + 1
+        return self.counters[name]
+
+    # ------------------------------------------------------------------ 手册
+
+    def bundle(self, role: str):
+        self._require_bound()
+        if role not in self._bundles:
+            self._bundles[role] = assembler.assemble(
+                role,
+                self.project_type,
+                repo_root=self.repo_root,
+                manifest_path=self.manifest_path,
+            )
+        return self._bundles[role]
+
+    def system_prompt(self, role: str) -> str:
+        """节点取 system prompt 的唯一入口（铁律 1：只来自装配器）。"""
+        return self.bundle(role).bundle_text
+
+    def warm_bundles(self) -> list[str]:
+        """四个角色的 bundle 全部落盘到 `<state_dir>/prompts/<hash>/`，返回哈希清单。"""
+        hashes: list[str] = []
+        for role in ROLES:
+            bundle = self.bundle(role)
+            assembler.write_bundle(bundle, self.state_dir)
+            hashes.append(bundle.hash)
+        return hashes
+
+    def bundle_set_hash(self) -> str:
+        entries = [f"{role}\x00{self.project_type}\x00{self.bundle(role).hash}" for role in ROLES]
+        return hashlib.sha256("\n".join(sorted(entries)).encode("utf-8")).hexdigest()
+
+    def provenance(self) -> dict[str, Any]:
+        from ..prompts.hashing import repo_commit
+
+        capabilities, capabilities_sha = tools_registry.load_capabilities()
+        return {
+            "repo_commit": repo_commit(self.repo_root),
+            "prompt_bundle_hash": self.bundle_set_hash(),
+            "model_map": model_registry.model_map(self.provider),
+            "graph_version": graph_registry.GRAPH_VERSION,
+            "capabilities_sha256": capabilities_sha,
+        }
+
+
+@dataclass
+class RunResult:
+    exit_code: int
+    thread_id: str
+    state: dict[str, Any] = field(default_factory=dict)
+    blocked: bool = False
+    message: str = ""
+
+
+def _config(thread_id: str) -> dict[str, Any]:
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
+
+
+def _result_from_state(thread_id: str, values: dict[str, Any], message: str = "") -> RunResult:
+    blocked = is_blocked(values)
+    return RunResult(
+        exit_code=1 if blocked else 0,
+        thread_id=thread_id,
+        state=values,
+        blocked=blocked,
+        message=message,
+    )
+
+
+def is_finished(values: dict[str, Any] | None) -> bool:
+    """是否走到终点。
+
+    不用 `snapshot.next` 判断：硬崩溃（os._exit）之后 langgraph 的最后一格 checkpoint 里
+    `next` 是空的，但流程并没有走完。用我们自己的语义判断最可靠——只有终节点
+    （write_report / mark_blocked）才会写 `report_paths["工作报告"]`。
+    """
+    return "工作报告" in ((values or {}).get("report_paths") or {})
+
+
+def execute(ctx: RunContext, *, thread_id: str, resume: bool) -> RunResult:
+    """跑（或续跑）主图。所有失败都转成明确退出码，不吞异常。"""
+    try:
+        store = checkpointer.open_store(ctx.state_dir)
+    except checkpointer.CheckpointError as exc:
+        return RunResult(exit_code=1, thread_id=thread_id, message=str(exc))
+
+    try:
+        graph = graph_main.build_graph(ctx=ctx, checkpointer=store.saver)
+        config = _config(thread_id)
+        snapshot = graph.get_state(config)
+        has_state = bool(snapshot.values)
+        finished = is_finished(dict(snapshot.values or {}))
+
+        if resume:
+            if not has_state:
+                return RunResult(2, thread_id, message=f"thread {thread_id} 没有存档，无法续跑；先跑 run")
+            if finished:
+                return _result_from_state(
+                    thread_id, dict(snapshot.values), message="该 thread 已经跑完，无需续跑（要重跑请 --new-run）"
+                )
+        else:
+            if has_state and not finished:
+                return RunResult(
+                    2,
+                    thread_id,
+                    message=f"thread {thread_id} 有未完成存档，拒绝新建；请先 `bioinfo-team resume --project {ctx.project_name}`"
+                    f"（或加 --new-run 另起一轮）",
+                )
+            if has_state:
+                return RunResult(
+                    2,
+                    thread_id,
+                    message=f"thread {thread_id} 已经跑完；要再跑一轮请加 --new-run",
+                )
+
+        try:
+            if resume:
+                graph.invoke(None, config)
+            else:
+                graph.invoke({"blockers": []}, config)
+        except ModelConfigError as exc:
+            return RunResult(2, thread_id, message=str(exc))
+        except ModelError as exc:
+            return RunResult(1, thread_id, message=f"模型节点失败：{exc}")
+        except Exception as exc:  # noqa: BLE001 - 递归超限、存档异常等都要变成可见失败
+            name = type(exc).__name__
+            if name == "GraphRecursionError":
+                return RunResult(
+                    1,
+                    thread_id,
+                    message=f"递归步数超过上限 {RECURSION_LIMIT}（graph recursion_limit），已停在当前节点",
+                )
+            return RunResult(1, thread_id, message=f"{name}：{exc}")
+
+        final = graph.get_state(config)
+        return _result_from_state(thread_id, dict(final.values or {}))
+    except checkpointer.CheckpointError as exc:
+        return RunResult(1, thread_id, message=str(exc))
+    finally:
+        store.close()
+
+
+def resolve_run_thread(state_dir: str | Path, project_name: str, new_run: bool) -> str:
+    """新跑时的 thread_id：默认 `proj:<名>`；`--new-run` 时按已有存档推 `#n`。"""
+    if not new_run:
+        return checkpointer.main_thread_id(project_name)
+    store = checkpointer.open_store(state_dir)
+    try:
+        next_no = checkpointer.next_run_no(checkpointer.list_threads(store.saver), project_name)
+        return checkpointer.run_thread_id(project_name, next_no)
+    finally:
+        store.close()
+
+
+def peek_state(state_dir: str | Path, thread_id: str) -> dict[str, Any]:
+    """只读取某个 thread 的最新 state（不需要模型配置）。"""
+    store = checkpointer.open_store(state_dir)
+    try:
+        graph = graph_main.build_graph(ctx=RunContext.unbound(), checkpointer=store.saver)
+        snapshot = graph.get_state(_config(thread_id))
+        return dict(snapshot.values or {})
+    finally:
+        store.close()
+
+
+def find_thread(store: checkpointer.CheckpointStore, project_name: str) -> str | None:
+    threads = checkpointer.list_threads(store.saver)
+    main_id = checkpointer.main_thread_id(project_name)
+    if main_id in threads:
+        return main_id
+    candidates = [thread for thread in threads if thread.startswith(f"{main_id}#")]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: int(item.rsplit("#", 1)[1]))
+    return candidates[-1]
+
+
+def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
+    """固定字段的状态快照：只报事实，不给"运行正常"这类结论。"""
+    store = checkpointer.open_store(state_dir)
+    try:
+        graph = graph_main.build_graph(ctx=RunContext.unbound(), checkpointer=store.saver)
+        config = _config(thread_id)
+        snapshot = graph.get_state(config)
+        values = dict(snapshot.values or {})
+        checkpoints = checkpointer.count_checkpoints(store.saver, config)
+    finally:
+        store.close()
+
+    run = values.get("run") or {}
+    plan = values.get("plan") or {}
+    stages = plan.get("stages") or []
+    runtime = values.get("stage_runtime") or {}
+    checks = values.get("handoff_checks") or []
+    stage_rows = []
+    for stage in stages[:MAX_STATUS_STAGES]:
+        stage_id = stage.get("stage_id", "")
+        latest = next((item for item in reversed(checks) if item.get("stage_id") == stage_id), None)
+        if stage_id == runtime.get("stage_id"):
+            status = runtime.get("status", "")
+            round_no = runtime.get("round", 0)
+        elif latest and latest.get("ok"):
+            status, round_no = "done", latest.get("round", 0)
+        else:
+            status, round_no = "pending", 0
+        stage_rows.append({"stage_id": stage_id, "status": status, "round": round_no})
+
+    used = max(0, checkpoints - 1)
+    metadata = snapshot.metadata or {}
+    writes = sorted((metadata.get("writes") or {}).keys())
+    finished = is_finished(values)
+    if writes:
+        last_node = ",".join(writes)
+    elif not values:
+        last_node = "（无存档）"
+    elif finished:
+        last_node = "mark_blocked" if (values.get("stage_runtime") or {}).get("status") == "blocked" else "write_report"
+    else:
+        last_node = f"（未到终点，停在 stage={runtime.get('stage_id') or '计划阶段'}）"
+
+    return {
+        "thread_id": thread_id,
+        "has_state": bool(values),
+        "finished": finished,
+        "mode": run.get("mode", ""),
+        "provider": run.get("provider", ""),
+        "checkpoints": checkpoints,
+        "last_node": last_node,
+        "cursor": int(plan.get("cursor", 0)),
+        "stages_total": len(stages),
+        "stages": stage_rows,
+        "report_paths": values.get("report_paths") or {},
+        "artifacts": len(values.get("artifacts") or []),
+        "model_calls": len(values.get("model_calls") or []),
+        "blockers": blocked_reasons(values),
+        "pending_questions": pending_questions(values),
+        "blocked": is_blocked(values) if values else False,
+        "recursion_limit": RECURSION_LIMIT,
+        "recursion_used": used,
+        "recursion_left": max(0, RECURSION_LIMIT - used),
+    }
+
+
+def all_project_threads(state_dir: str | Path) -> list[str]:
+    store = checkpointer.open_store(state_dir)
+    try:
+        return [thread for thread in checkpointer.list_threads(store.saver) if thread.startswith("proj:")]
+    finally:
+        store.close()

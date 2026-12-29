@@ -1,0 +1,36 @@
+# ambiguous 剧本：需求有歧义但不算阻断（保守默认 + 待确认清单）（B1 补充用例）
+version = 1
+name = "ambiguous"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "methylation", "source": "客户需求", "explicit": true}],
+ "ambiguities": [{"item": "人群来源", "why": "客户没说清是 EUR 还是 EAS", "options": ["EUR", "EAS"]}]}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "甲基化质控", "baseline_refs": ["inputs/ref-methylation.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["beta 值分布"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 甲基化质控报告（mock）\n\n- 人群：按保守默认 EUR\n- beta 值：假数字\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 2
+text = "stage1 完成（人群口径待确认）"
+
+[[responses]]
+node = "write_report"
+text = "按保守默认跑完；人群来源待用户确认（mock 小结）。"

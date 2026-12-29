@@ -1,64 +1,131 @@
-"""占位最小图（P0 只用来"看得见图结构"）。
+"""真实主图装配（P1 唯一一条图）。
 
-P0 不建业务节点：这里只有 start → noop → end 三个确定性方框。
-P1 起在 `registry.py` 里按阶段注册真实节点，本文件的 `NODES`/`EDGES` 才逐步长出来。
+结构（与 `graph --mermaid` 输出一致，声明在 graph/registry.py）：
 
-`mermaid()` 不依赖 langgraph（沙箱里没装依赖也能看结构）；
-`build_graph()` 才导入 langgraph，供 `langgraph dev` 与 P1 之后使用。
+    START → on_run_start → requirement_parse → plan_stages → dispatch
+          → executor → validate_handoff
+              ├ rework（round<2）→ executor
+              ├ blocked（round>=2）→ mark_blocked → END
+              └ done → next_stage
+          next_stage ─ cursor<N → dispatch
+                     └ cursor>=N → write_report → END
+
+每个节点外面套一层 `_guard`：跑完立刻做状态契约校验（单字段 <=16KiB、无禁用键），
+再判断要不要按 `BIOINFO_TEAM_CRASH_AFTER` 注入崩溃（`os._exit(9)`，用于 B2 续跑验收）。
+
+`mermaid()` / `graph_spec()` 不依赖 langgraph，没装依赖也能看结构；`build_graph()` 才导入。
 """
 
 from __future__ import annotations
 
+import importlib
+import os
+import sys
 from typing import Any
 
-# (节点名, 性质说明, 是否 LLM 节点)
-# 注意：出口节点不用 `end` 作名字——mermaid 里 end 是关键字，会把图渲染坏。
-NODES: list[tuple[str, str, bool]] = [
-    ("start", "确定性：入口", False),
-    ("noop", "确定性：占位（P1 起替换为 on_run_start）", False),
-    ("finish", "确定性：出口", False),
-]
+from . import registry
+from . import routers
+from ..runtime.state import ProjectState, check_state
 
-EDGES: list[tuple[str, str, str]] = [
-    ("start", "noop", "固定边"),
-    ("noop", "finish", "固定边"),
-]
+
+def _load(import_path: str):
+    module_name, _, func_name = import_path.partition(":")
+    module = importlib.import_module(module_name)
+    return getattr(module, func_name)
+
+
+def _stage_id(state: dict[str, Any]) -> str:
+    return str((state.get("stage_runtime") or {}).get("stage_id", ""))
+
+
+def _maybe_crash(name: str, state: dict[str, Any], ctx: Any) -> None:
+    spec = getattr(ctx, "crash_after", None)
+    if not spec:
+        return
+    node_name, _, target = str(spec).partition(":")
+    if node_name != name:
+        return
+    if target.startswith("#"):
+        try:
+            wanted = int(target[1:])
+        except ValueError:
+            return
+        if ctx.bump(name) != wanted:
+            return
+    else:
+        if target != _stage_id(state):
+            return
+    sys.stderr.write(f"[crash-inject] {name}:{target} 之后按 BIOINFO_TEAM_CRASH_AFTER 退出（os._exit(9)）\n")
+    sys.stderr.flush()
+    os._exit(9)
+
+
+def _guard(name: str, fn, ctx: Any):
+    def node(state: dict[str, Any], config=None) -> dict[str, Any]:
+        update = fn(state, ctx) or {}
+        merged = dict(state)
+        merged.update(update)
+        check_state(merged)
+        _maybe_crash(name, merged, ctx)
+        return update
+
+    node.__name__ = name
+    return node
 
 
 def mermaid() -> str:
-    lines = ["flowchart TD"]
-    for name, kind, is_llm in NODES:
-        shape_open, shape_close = ("(", ")") if is_llm else ("[", "]")
-        lines.append(f'    {name}{shape_open}"{name}<br/>{kind}"{shape_close}')
-    for src, dst, label in EDGES:
-        lines.append(f"    {src} -->|{label}| {dst}")
-    return "\n".join(lines) + "\n"
+    return registry.mermaid()
 
 
 def graph_spec() -> dict[str, Any]:
     return {
-        "nodes": [{"name": n, "kind": k, "llm": llm} for n, k, llm in NODES],
-        "edges": [{"from": s, "to": d, "condition": c} for s, d, c in EDGES],
+        "graph_version": registry.GRAPH_VERSION,
+        "nodes": [
+            {"name": name, "path": path, "kind": kind}
+            for name, (path, kind) in registry.NODES.items()
+        ],
+        "edges": [{"from": s, "to": d, "condition": c} for s, d, c in registry.EDGES],
+        "conditional_edges": [
+            {"from": s, "to": d, "condition": c} for s, d, c in registry.CONDITIONAL_EDGES
+        ],
     }
 
 
-def build_graph(*, checkpointer: Any = None) -> Any:
-    """构建占位图。需要 langgraph 已安装（P0-01 本地环境）。"""
+def build_graph(*, ctx: Any = None, checkpointer: Any = None) -> Any:
+    """装配并编译主图。`ctx` 缺省时用未绑定上下文（只够看图，跑节点会明确报错）。"""
     try:
         from langgraph.graph import END, START, StateGraph
     except ImportError as exc:  # pragma: no cover - 沙箱内无依赖时的显式报错
         raise RuntimeError(
             "缺少 langgraph 依赖：`graph --mermaid` 不需要它，但 build_graph 需要。"
-            "请按 P0-01 在 lgteam 环境里安装（见 pyproject.toml）。"
+            "请按 README 在本地环境安装。"
         ) from exc
 
-    from bioinfo_team.runtime.state import ProjectState
+    if ctx is None:
+        from ..runtime.runner import RunContext
 
-    def _noop(state: ProjectState) -> dict[str, Any]:
-        return {}
+        ctx = RunContext.unbound()
 
     builder = StateGraph(ProjectState)
-    builder.add_node("noop", _noop)
-    builder.add_edge(START, "noop")
-    builder.add_edge("noop", END)
+    for name, (import_path, _kind) in registry.NODES.items():
+        builder.add_node(name, _guard(name, _load(import_path), ctx))
+
+    builder.add_edge(START, registry.START_NODE)
+    builder.add_edge("on_run_start", "requirement_parse")
+    builder.add_edge("requirement_parse", "plan_stages")
+    builder.add_edge("plan_stages", "dispatch")
+    builder.add_edge("dispatch", "executor")
+    builder.add_edge("executor", "validate_handoff")
+    builder.add_conditional_edges(
+        "validate_handoff",
+        routers.after_handoff,
+        {"executor": "executor", "next_stage": "next_stage", "mark_blocked": "mark_blocked"},
+    )
+    builder.add_conditional_edges(
+        "next_stage",
+        routers.after_next_stage,
+        {"dispatch": "dispatch", "write_report": "write_report"},
+    )
+    builder.add_edge("write_report", END)
+    builder.add_edge("mark_blocked", END)
     return builder.compile(checkpointer=checkpointer)

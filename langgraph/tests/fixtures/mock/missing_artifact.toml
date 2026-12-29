@@ -1,0 +1,30 @@
+# missing_artifact 剧本：执行体只跑命令、不写报告 → 回炉一轮后仍缺 → blocked（B5 用）
+# 注意：executor 条目不带 round 过滤，两轮都复用同一份响应。
+version = 1
+name = "missing_artifact"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+turn = 1
+tool_calls = [{ name = "shell.run", args = { cmd = "pwd" } }]
+
+[[responses]]
+node = "executor"
+turn = 2
+text = "阶段跑完了（但故意没写报告，用于验收产物缺失可见）"

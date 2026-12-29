@@ -1,0 +1,94 @@
+# e2e 剧本：3 阶段正常闭环（B1 / B6 / B8 用）
+# 全部假名假数字；同 (node,stage,round,turn) 恒定同响应。
+version = 1
+name = "e2e"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [
+  {"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true},
+  {"key": "样本数", "value": "500", "source": "客户需求", "explicit": true},
+  {"key": "位点数", "value": "3", "source": "客户需求", "explicit": true}
+], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["样本数复核", "位点数复核"]},
+  {"stage_id": "stage2", "name": "关联分析", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-two.sh"], "expected_artifacts": ["reports/stage2.md"],
+   "checklist": ["lambda 落在合理区间"]},
+  {"stage_id": "stage3", "name": "显著位点整理", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-three.sh"], "expected_artifacts": ["reports/stage3.md"],
+   "checklist": ["显著位点数与表一致"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 1
+tool_calls = [{ name = "shell.run", args = { cmd = "pwd" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 2
+tool_calls = [{ name = "shell.run", args = { cmd = "ls -1 inputs" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 3
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 质控报告（mock）\n\n- 样本数：500\n- 位点数：3\n- 基线：inputs/ref-gwas.tsv\n- 命令：pwd、ls -1 inputs\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 4
+text = "stage1 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+turn = 1
+tool_calls = [{ name = "shell.run", args = { cmd = "md5sum inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+turn = 2
+tool_calls = [{ name = "reports.write", args = { content = "# stage2 关联分析报告（mock）\n\n- lambda：1.01（假数字）\n- 显著位点数：1\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+turn = 3
+text = "stage2 完成"
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+turn = 1
+tool_calls = [{ name = "shell.run", args = { cmd = "head -n 3 inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+turn = 2
+tool_calls = [{ name = "reports.write", args = { content = "# stage3 显著位点报告（mock）\n\n- 显著位点：rs0002（假数据）\n- 阈值：5e-8\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage3"
+turn = 3
+text = "stage3 完成"
+
+[[responses]]
+node = "write_report"
+text = "三个阶段按计划跑完，产物与检查单一致（mock 小结）。"

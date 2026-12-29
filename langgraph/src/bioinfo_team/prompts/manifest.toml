@@ -29,6 +29,8 @@ agent = "agents/bioinfo-supervisor.md"
 skill = "skills/bioinfo-supervisor/SKILL.md"
 protocol = true
 model_slot = "supervisor"
+# 工具档位（真正的工具名只写在 policy/capabilities.toml）
+tools_profile = "orchestrator"
 types = ["gwas", "methylation", "support"]
 
 # GWAS：不注入甲基化专属小节
@@ -50,6 +52,8 @@ agent = "agents/bioinfo-executor.md"
 skill = "skills/bioinfo-executor/SKILL.md"
 protocol = true
 model_slot = "executor"
+# 工具档位（真正的工具名只写在 policy/capabilities.toml）
+tools_profile = "executor"
 types = ["gwas", "methylation", "support"]
 
 [roles.executor.trim.gwas]
@@ -79,6 +83,8 @@ agent = "agents/bioinfo-audit-step.md"
 skill = "skills/bioinfo-audit-step/SKILL.md"
 protocol = true
 model_slot = "audit-step"
+# 工具档位（真正的工具名只写在 policy/capabilities.toml）
+tools_profile = "auditor_base"
 types = ["gwas", "methylation", "support"]
 
 [roles.audit-step.trim.gwas]
@@ -104,6 +110,8 @@ agent = "agents/bioinfo-audit-final.md"
 skill = "skills/bioinfo-audit-final/SKILL.md"
 protocol = true
 model_slot = "audit-final"
+# 工具档位（真正的工具名只写在 policy/capabilities.toml）
+tools_profile = "auditor_final"
 types = ["gwas", "methylation", "support"]
 
 [roles.audit-final.trim.gwas]

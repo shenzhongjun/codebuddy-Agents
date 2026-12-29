@@ -2,6 +2,7 @@
 
 审查报告 F10 指出 `policy/README.md` 末尾有未闭合的代码围栏；复核（`grep -n '```'`）未复现，
 但"围栏成对"是廉价且值得守的格式约束，落成测试避免以后引入。
+P1 起把 `docs/p1-acceptance.md` 一并纳入。
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ DOCS = [
     DRAFT_ROOT / "README.md",
     DRAFT_ROOT / "src/bioinfo_team/policy/README.md",
     DRAFT_ROOT / "docs/p0-acceptance.md",
+    DRAFT_ROOT / "docs/p1-acceptance.md",
 ]
 
 

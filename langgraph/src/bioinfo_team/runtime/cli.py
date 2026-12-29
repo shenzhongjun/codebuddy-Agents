@@ -1,33 +1,39 @@
-"""bioinfo-team 命令行（P0 范围）。
+"""bioinfo-team 命令行（P1）。
 
-P0 命令：
-  doctor                     自检（检查项 / 结果 / 证据 三列，任一 FAIL 即非零退出）
-  prompt list                角色 × 项目类型矩阵（标注可生成/不可生成及原因）
-  prompt show <role>         打印渲染结果（含 <!-- src: ... --> 段落标记）
-  prompt diff <role>         与已落盘 bundle 对比，指到"哪个源文件哪一节"
-  bundle snapshot            落盘 ~/work/team-state/prompts/<hash>/ 并打印哈希
-  graph --mermaid            输出占位图结构
+P0 已有：doctor、prompt list/show/diff、bundle snapshot、graph。
+P1 新增：run / resume / status，另外 doctor 多三项检查（存档可写、能力清单一致、剧本可解析）。
 
-P1 才实现的命令（run / status / gate）只给明确提示，不静默。
+退出码约定（全局统一）：
+  0 = 真做完（报告写出来了、产物齐了）
+  1 = 阻断或失败（blocked 报告 / 模型节点报错 / 存档异常）
+  2 = 用法或配置问题（缺 provider/model/key、剧本缺格、参数不对）
+
+`gate` 仍是 P3 的占位，命中就给明确提示、不静默。
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import platform
-import shutil
 import sys
 import tomllib
 from pathlib import Path
 
 from bioinfo_team import __version__
 from bioinfo_team.graph import main as graph_main
+from bioinfo_team.models import registry as model_registry
+from bioinfo_team.models.base import ModelConfigError
+from bioinfo_team.models.mock import load_script
 from bioinfo_team.prompts import assemble as assembler
+from bioinfo_team.runtime import checkpointer
+from bioinfo_team.runtime import runner
+from bioinfo_team.runtime.state import PROJECT_TYPES
+from bioinfo_team.tools import registry as tools_registry
 
 SETTINGS_PATH = Path(__file__).resolve().parent.parent / "config" / "settings.toml"
-# 在移植范围内的 4 个角色（sysops 已于 2026-12-29 移出范围，不参与装配与自检）
 REQUIRED_AGENT_FILES = (
     "agents/bioinfo-supervisor.md",
     "agents/bioinfo-executor.md",
@@ -114,7 +120,6 @@ def _check(name: str, ok: bool | None, evidence: str) -> tuple[str, str, str]:
     return status, name, evidence
 
 
-# settings.toml 里"当前代码真的会读"的键；其余键是 P1 占位（见 settings.toml 注释）
 WIRED_SETTING_KEYS = frozenset({"paths.repo_root", "paths.state_dir", "paths.secrets_file"})
 
 
@@ -127,6 +132,49 @@ def _flatten_setting_keys(data: dict, prefix: str = "") -> list[str]:
         else:
             keys.append(dotted)
     return keys
+
+
+def _check_capabilities(manifest: dict | None) -> tuple[str, str, str]:
+    """能力清单可解析 + 档位与 manifest 一致 + 工具 id 全注册。"""
+    try:
+        capabilities, digest = tools_registry.load_capabilities()
+    except tools_registry.CapabilityError as exc:
+        return _check("能力清单与档位一致", False, str(exc))
+
+    known = set(tools_registry.known_tool_ids())
+    problems: list[str] = []
+    profiles = capabilities["profiles"]
+    for name, profile in profiles.items():
+        missing = [tool for tool in profile.get("tools", []) if tool not in known]
+        if missing:
+            problems.append(f"档位 {name} 引用未注册工具 {missing}")
+    for role, spec in (manifest or {}).get("roles", {}).items():
+        profile_name = spec.get("tools_profile")
+        if not profile_name:
+            problems.append(f"{role} 缺 tools_profile")
+        elif profile_name not in profiles:
+            problems.append(f"{role} 指向不存在的档位 {profile_name}")
+
+    evidence = (
+        f"sha256={digest[:12]}… 档位 {len(profiles)} 个、工具 {len(known)} 个"
+        if not problems
+        else "；".join(problems)
+    )
+    return _check("能力清单与档位一致", not problems, evidence)
+
+
+def _check_script(args: argparse.Namespace) -> tuple[str, str, str]:
+    provider = getattr(args, "provider", None) or os.environ.get(model_registry.ENV_PROVIDER, "")
+    if provider != model_registry.MOCK_PROVIDER:
+        return _check("mock 剧本可解析", None, f"provider={provider or '未指定'}，跳过剧本检查")
+    script = getattr(args, "script", None) or os.environ.get(model_registry.ENV_SCRIPT)
+    if not script:
+        return _check("mock 剧本可解析", False, "mock 模式缺剧本：给 --script 或 BIOINFO_TEAM_MOCK_SCRIPT")
+    try:
+        parsed = load_script(script)
+    except ModelConfigError as exc:
+        return _check("mock 剧本可解析", False, str(exc))
+    return _check("mock 剧本可解析", True, f"{parsed.path}（{len(parsed.entries)} 条 responses）")
 
 
 def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, str, str]]:
@@ -143,13 +191,12 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
     except ImportError as exc:  # pragma: no cover
         checks.append(_check("tomllib 可用", False, f"导入失败：{exc}"))
 
-    # F1：配置里有"写了但没人读"的键 → 必须说出来，不能让用户以为改了就生效
     present_keys = _flatten_setting_keys(settings)
     unwired = sorted(key for key in present_keys if key not in WIRED_SETTING_KEYS)
     checks.append(_check(
         "配置键已接线",
         True if not unwired else None,
-        "全部接线" if not unwired else f"未接线（P1 才生效，勿依赖）：{unwired}",
+        "全部接线" if not unwired else f"未接线（勿依赖）：{unwired}",
     ))
 
     try:
@@ -183,7 +230,6 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
         required: list[str] = []
         for role, spec in manifest["roles"].items():
             required.extend((spec["agent"], spec["skill"]))
-        # F2：协议文件也是装配输入，任一角色声明 protocol=true 就必须一起校验
         if any(spec["protocol"] for spec in manifest["roles"].values()):
             protocol_file = manifest.get("protocol_file")
             if protocol_file:
@@ -201,6 +247,8 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
             f"{len(required)} 份全部可读（含协作协议）" if not problems else "；".join(problems),
         ))
 
+    checks.append(_check_capabilities(manifest))
+
     state_dir = resolve_state_dir(args, settings)
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -211,9 +259,21 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
     except OSError as exc:
         checks.append(_check("状态目录可写", False, f"{state_dir}：{exc}"))
 
+    try:
+        store = checkpointer.open_store(state_dir)
+        try:
+            db_path = store.path
+        finally:
+            store.close()
+        checks.append(_check("checkpoints 可写（WAL）", True, f"{db_path}"))
+    except checkpointer.CheckpointError as exc:
+        checks.append(_check("checkpoints 可写（WAL）", False, str(exc).splitlines()[0]))
+
+    checks.append(_check_script(args))
+
     secrets = _expand(settings.get("paths", {}).get("secrets_file", "~/.config/bioinfo-team/secrets.toml"))
     if not secrets.is_file():
-        checks.append(_check("凭据文件（缺则 warn）", None, f"未找到 {secrets}；P0-06 模型连通前补齐"))
+        checks.append(_check("凭据文件（缺则 warn）", None, f"未找到 {secrets}；真实 provider 前补齐"))
     else:
         mode = oct(secrets.stat().st_mode & 0o777)
         checks.append(_check("凭据文件（缺则 warn）", True if mode == "0o600" else None, f"{secrets} mode={mode}"))
@@ -222,7 +282,7 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
     checks.append(_check(
         "运行依赖已安装",
         not missing_deps,
-        "全部已安装" if not missing_deps else f"缺 {missing_deps}（P0-01 在本地 lgteam 环境安装）",
+        "全部已安装" if not missing_deps else f"缺 {missing_deps}（在本地 conda 环境里安装）",
     ))
 
     commit = None
@@ -253,7 +313,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if failed:
         print(f"结论：不通过（{failed}）")
         return EXIT_FAIL
-    print("结论：通过（WARN 项不阻断，但需在 P0-06/P1 前补齐）")
+    print("结论：通过（WARN 项不阻断，但需在接真模型前补齐）")
     return EXIT_OK
 
 
@@ -299,8 +359,9 @@ def cmd_prompt_list(args: argparse.Namespace) -> int:
         reason = manifest["roles"][role].get("unavailable_reason", "该角色未声明此项目类型")
         print(f"不可生成：{role} × {ptype} —— {reason}")
     print(f"可生成 {ready} 格（{len(roles)} 角色 × {len(types)} 类型），不可生成 {len(missing)} 格")
-    print(f"模型槽位（真实模型名待 G0-1）：" + "、".join(
-        f"{role}={manifest['roles'][role]['model_slot']}" for role in roles
+    print("模型槽位与工具档位：" + "、".join(
+        f"{role}={manifest['roles'][role]['model_slot']}/{manifest['roles'][role].get('tools_profile', '?')}"
+        for role in roles
     ))
     return EXIT_OK
 
@@ -313,15 +374,12 @@ def cmd_prompt_show(args: argparse.Namespace) -> int:
     )
     sys.stdout.write(bundle.bundle_text)
     sys.stdout.flush()
-    # F12：哈希标记走 stderr，stdout 保持"纯 bundle"，可直接 `> system.md`
     print(f"<!-- bundle_hash={bundle.hash} role={bundle.role} type={bundle.project_type} "
           f"sections={len(bundle.segments)} trims={len(bundle.trims)} -->", file=sys.stderr)
     return EXIT_OK
 
 
 def _find_stored_bundle(state_dir: Path, role: str, ptype: str, hash_value: str | None) -> Path:
-    import json
-
     prompts_dir = state_dir / "prompts"
     if hash_value:
         candidate = prompts_dir / hash_value
@@ -435,7 +493,6 @@ def cmd_bundle_snapshot(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     print(f"全部成功：{len(pairs)} 个 bundle，落盘于 {state_dir / 'prompts'}")
     if args.all:
-        # F8：不可生成的格子必须说出来，避免"只看 snapshot 的人以为 5×4 全生成了"
         skipped = [
             (role, ptype)
             for role, spec in manifest["roles"].items()
@@ -451,6 +508,206 @@ def cmd_bundle_snapshot(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# --------------------------------------------------------------------------- run / resume
+
+
+def _build_context(args: argparse.Namespace, settings: dict, *, mode: str):
+    repo_root = resolve_repo_root(args, settings)
+    state_dir = resolve_state_dir(args, settings)
+    project_type = getattr(args, "type", None) or ""
+    if project_type not in PROJECT_TYPES:
+        raise runner.UsageError(f"--type 必须是 {'/'.join(PROJECT_TYPES)}，收到 {project_type!r}")
+    return runner.RunContext.build(
+        project_root=args.root,
+        project_name=args.project,
+        project_type=project_type,
+        provider=getattr(args, "provider", None),
+        script_path=getattr(args, "script", None),
+        state_dir=state_dir,
+        repo_root=repo_root,
+        manifest_path=resolve_manifest(args, settings),
+        mode=mode,
+        force=bool(getattr(args, "force", False)),
+        crash_after=os.environ.get("BIOINFO_TEAM_CRASH_AFTER"),
+    )
+
+
+def _report(result: runner.RunResult, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps(
+            {
+                "thread_id": result.thread_id,
+                "exit_code": result.exit_code,
+                "blocked": result.blocked,
+                "message": result.message,
+                "report_paths": result.state.get("report_paths", {}),
+                "artifacts": len(result.state.get("artifacts") or []),
+                "blockers": [item for item in result.state.get("blockers", []) if not item.startswith("ambiguity:")],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ))
+    else:
+        if result.message:
+            print(result.message, file=sys.stderr)
+        print(f"thread_id={result.thread_id} 退出码={result.exit_code} "
+              f"{'（阻断）' if result.blocked else ''}")
+        for kind, path in (result.state.get("report_paths") or {}).items():
+            print(f"  {kind}: {path}")
+        artifacts = result.state.get("artifacts") or []
+        print(f"  artifacts: {len(artifacts)}")
+    return result.exit_code
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    settings = load_settings(getattr(args, "settings", None))
+    try:
+        if not args.project:
+            raise runner.UsageError("run 必须给 --project 项目名")
+        if not args.root:
+            raise runner.UsageError("run 必须给 --root 项目目录")
+        ctx = _build_context(args, settings, mode="fresh")
+    except (runner.UsageError, ModelConfigError) as exc:
+        print(f"[run] {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        thread_id = runner.resolve_run_thread(ctx.state_dir, ctx.project_name, bool(args.new_run))
+    except checkpointer.CheckpointError as exc:
+        print(f"[run] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+
+    result = runner.execute(ctx, thread_id=thread_id, resume=False)
+    return _report(result, bool(args.json))
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    settings = load_settings(getattr(args, "settings", None))
+    try:
+        repo_root = resolve_repo_root(args, settings)
+        state_dir = resolve_state_dir(args, settings)
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+
+    if not args.project:
+        print("[resume] 必须给 --project 项目名", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        store = checkpointer.open_store(state_dir)
+        try:
+            thread_id = runner.find_thread(store, args.project)
+        finally:
+            store.close()
+    except checkpointer.CheckpointError as exc:
+        print(f"[resume] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    if not thread_id:
+        print(f"[resume] 找不到 {args.project} 的存档（{state_dir}）；先跑 run", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        snapshot = runner.peek_state(state_dir, thread_id)
+    except checkpointer.CheckpointError as exc:
+        print(f"[resume] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    project_info = snapshot.get("project") or {}
+
+    root = args.root or project_info.get("root")
+    project_type = args.type or project_info.get("type") or ""
+    if not root:
+        print(f"[resume] 存档里没有项目根信息（{thread_id}），请用 --root 指定", file=sys.stderr)
+        return EXIT_USAGE
+    args.root = root
+    args.type = project_type
+
+    try:
+        ctx = _build_context(args, settings, mode="resume")
+    except (runner.UsageError, ModelConfigError) as exc:
+        print(f"[resume] {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    result = runner.execute(ctx, thread_id=thread_id, resume=True)
+    return _report(result, bool(args.json))
+
+
+# --------------------------------------------------------------------------- status
+
+
+def _print_status(data: dict) -> None:
+    print(f"thread_id：{data['thread_id']}")
+    print(f"模式：{data['mode'] or '（无存档）'}｜provider：{data['provider'] or '（无）'}")
+    print(f"检查点数：{data['checkpoints']}｜最后节点：{data['last_node']}")
+    print(f"游标：{data['cursor']}/{data['stages_total']}")
+    if data["stages"]:
+        print("阶段：")
+        for row in data["stages"]:
+            print(f"  - {row['stage_id']}：status={row['status']} round={row['round']}")
+    else:
+        print("阶段：（计划还没出来）")
+    if data["report_paths"]:
+        print("报告路径：")
+        for kind, path in data["report_paths"].items():
+            print(f"  - {kind}: {path}")
+    else:
+        print("报告路径：（无）")
+    print(f"artifacts：{data['artifacts']}｜model_calls：{data['model_calls']}")
+    print(f"blockers：{data['blockers'] or '（无）'}")
+    print(f"待确认：{data['pending_questions'] or '（无）'}")
+    print(f"recursion_limit：{data['recursion_limit']}，已用 {data['recursion_used']}，余 {data['recursion_left']}")
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    settings = load_settings(getattr(args, "settings", None))
+    state_dir = resolve_state_dir(args, settings)
+
+    if args.all:
+        try:
+            threads = runner.all_project_threads(state_dir)
+        except checkpointer.CheckpointError as exc:
+            print(f"[status] {exc}", file=sys.stderr)
+            return EXIT_FAIL
+        rows = [runner.status_dict(thread, state_dir=state_dir) for thread in threads]
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+        elif not rows:
+            print(f"{state_dir} 下没有任何项目存档")
+        else:
+            for row in rows:
+                print("-" * 60)
+                _print_status(row)
+        return EXIT_OK
+
+    if not args.project:
+        print("[status] 需要 --project 项目名（或用 --all 看全部）", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        store = checkpointer.open_store(state_dir)
+        try:
+            thread_id = runner.find_thread(store, args.project)
+        finally:
+            store.close()
+    except checkpointer.CheckpointError as exc:
+        print(f"[status] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    if not thread_id:
+        print(f"[status] 找不到 {args.project} 的存档（{state_dir}）", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        data = runner.status_dict(thread_id, state_dir=state_dir)
+    except checkpointer.CheckpointError as exc:
+        print(f"[status] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        _print_status(data)
+    return EXIT_OK
+
+
 # --------------------------------------------------------------------------- graph
 
 
@@ -458,19 +715,16 @@ def cmd_graph(args: argparse.Namespace) -> int:
     if args.mermaid:
         sys.stdout.write(graph_main.mermaid())
         return EXIT_OK
-    import json
-
     print(json.dumps(graph_main.graph_spec(), ensure_ascii=False, indent=2))
     return EXIT_OK
 
 
-# --------------------------------------------------------------------------- P1 占位
+# --------------------------------------------------------------------------- P3 占位
 
 
 def cmd_not_implemented(args: argparse.Namespace) -> int:
-    print(f"[{args.command}] P1 未实现：P0 只交付骨架、手册装配器与 bundle 哈希。", file=sys.stderr)
-    print("         计划：P1 做 on_run_start / executor / validate_handoff / checkpointer / CLI run·status；"
-          "P3 做门禁（gate）。", file=sys.stderr)
+    print(f"[{args.command}] P3 未实现：门禁（interrupt + gates 表 + 放行权）在 P3 落地。", file=sys.stderr)
+    print("         P1 只有 run / resume / status 三个入口。", file=sys.stderr)
     return EXIT_USAGE
 
 
@@ -480,7 +734,7 @@ def cmd_not_implemented(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bioinfo-team",
-        description="codebuddy-Agents LangGraph 移植（P0：骨架 + 手册装配器 + bundle 哈希）",
+        description="codebuddy-Agents LangGraph 移植（P1：执行体闭环 + mock 模型）",
     )
     parser.add_argument("--version", action="version", version=f"bioinfo-team {__version__}")
     parser.add_argument("--repo", help="手册根（含 agents/ 与 skills/），默认取环境变量或 settings.toml")
@@ -493,13 +747,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     prompt = sub.add_parser("prompt", help="手册装配相关")
     prompt_sub = prompt.add_subparsers(dest="prompt_command", required=True)
-
     prompt_sub.add_parser("list", help="角色 × 项目类型矩阵")
-
     show = prompt_sub.add_parser("show", help="打印某个角色+类型的渲染结果")
     show.add_argument("role")
     show.add_argument("--type", default="support", help="项目类型，默认 support")
-
     diff = prompt_sub.add_parser("diff", help="与已落盘 bundle 对比")
     diff.add_argument("role")
     diff.add_argument("--type", default="support")
@@ -512,15 +763,34 @@ def build_parser() -> argparse.ArgumentParser:
     snapshot.add_argument("--role")
     snapshot.add_argument("--type")
 
+    run = sub.add_parser("run", help="跑一个项目（P1 只支持 mock）")
+    run.add_argument("--project", required=False, help="项目名（thread_id 用）")
+    run.add_argument("--root", required=False, help="项目目录（只读输入 + 三个可写子目录）")
+    run.add_argument("--type", required=False, choices=PROJECT_TYPES, help="项目类型")
+    run.add_argument("--provider", help="mock（P1 只支持 mock）")
+    run.add_argument("--script", help="mock 剧本路径（默认取 BIOINFO_TEAM_MOCK_SCRIPT）")
+    run.add_argument("--new-run", dest="new_run", action="store_true", help="另起一轮（thread_id 加 #n）")
+    run.add_argument("--force", action="store_true", help="报告同名不同内容时允许覆盖")
+    run.add_argument("--json", action="store_true", help="JSON 输出")
+
+    resume = sub.add_parser("resume", help="从存档继续")
+    resume.add_argument("--project", required=False)
+    resume.add_argument("--root")
+    resume.add_argument("--type", choices=PROJECT_TYPES)
+    resume.add_argument("--provider")
+    resume.add_argument("--script")
+    resume.add_argument("--force", action="store_true")
+    resume.add_argument("--json", action="store_true")
+
+    status = sub.add_parser("status", help="看存档状态（只读）")
+    status.add_argument("--project")
+    status.add_argument("--all", action="store_true")
+    status.add_argument("--json", action="store_true")
+
     g = sub.add_parser("graph", help="输出图结构")
     g.add_argument("--mermaid", action="store_true", help="输出 mermaid 文本")
 
-    for name, help_text in (
-        ("run", "P1 未实现"),
-        ("status", "P1 未实现"),
-        ("gate", "P3 未实现"),
-    ):
-        sub.add_parser(name, help=help_text)
+    sub.add_parser("gate", help="P3 未实现")
 
     return parser
 
@@ -541,9 +811,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "bundle":
         if args.bundle_command == "snapshot":
             return cmd_bundle_snapshot(args)
+    if args.command == "run":
+        return cmd_run(args)
+    if args.command == "resume":
+        return cmd_resume(args)
+    if args.command == "status":
+        return cmd_status(args)
     if args.command == "graph":
         return cmd_graph(args)
-    if args.command in ("run", "status", "gate"):
+    if args.command == "gate":
         return cmd_not_implemented(args)
     parser.error("未知命令")
     return EXIT_USAGE

@@ -1,0 +1,39 @@
+# 工具与约束的唯一登记处（铁律 2：节点不列工具名，只认档案名）
+#
+# 四档档案对应四个角色。P1 只真正跑 orchestrator 与 executor；
+# auditor_base / auditor_final 先登记（P2 审核子图才绑定），登记不绑定也算"档位与 manifest 一致"的对照项。
+
+version = 1
+
+[profiles.orchestrator]
+label = "主管（调度）"
+# 无 shell：主管只会写派活/需求表/计划书，不碰命令行
+shell = "none"
+# 读全盘（只读）：需要看仓库手册与项目输入
+read_scope = "all"
+write_dirs = ["supervisor", "reports"]
+# 只读工具：主管的文档（需求表/计划书/派活/工作报告）由框架从 state 渲染，不经模型之手
+tools = ["fs.list", "fs.stat", "fs.read", "references.list"]
+
+[profiles.executor]
+label = "执行体"
+# shell 只读白名单（命令与参数规则见 policy/commands.py）
+shell = "allowlist"
+# 读只限项目目录：不许翻仓库外的东西
+read_scope = "project"
+write_dirs = ["reports", "workspace"]
+tools = ["fs.list", "fs.stat", "fs.read", "shell.run", "reports.write"]
+
+[profiles.auditor_base]
+label = "审核1（逐步，P2 绑定）"
+shell = "none"
+read_scope = "project"
+write_dirs = ["reports"]
+tools = ["fs.list", "fs.stat", "fs.read"]
+
+[profiles.auditor_final]
+label = "审核2（终审，P2 绑定）"
+shell = "none"
+read_scope = "project"
+write_dirs = ["reports"]
+tools = ["fs.list", "fs.stat", "fs.read"]

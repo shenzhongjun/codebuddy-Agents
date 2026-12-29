@@ -1,0 +1,9 @@
+# gap 剧本：只给 requirement_parse，故意不写 plan_stages（B9 缺格用例）
+version = 1
+name = "gap"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "support", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
