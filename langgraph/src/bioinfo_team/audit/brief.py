@@ -98,18 +98,27 @@ def normalize(brief: dict[str, Any], *, root: str | Path | None = None) -> dict[
     }
 
 
-def snapshot_path(family: str, stage_id: str, round_no: int) -> str:
+def snapshot_path(family: str, stage_id: str, round_no: int, run_no: int = 1) -> str:
     stage = stage_id or "all"
-    return f"{BRIEF_DIR}/{family}_{stage}_r{int(round_no)}.json"
+    suffix = "" if int(run_no or 1) == 1 else f"__run{int(run_no)}"
+    return f"{BRIEF_DIR}/{family}_{stage}_r{int(round_no)}{suffix}.json"
 
 
-def snapshot_abs(root: str | Path, family: str, stage_id: str, round_no: int) -> Path:
-    return path_policy.resolve_write(root, snapshot_path(family, stage_id, round_no))
+def snapshot_abs(root: str | Path, family: str, stage_id: str, round_no: int, run_no: int = 1) -> Path:
+    return path_policy.resolve_write(root, snapshot_path(family, stage_id, round_no, run_no))
 
 
-def write_snapshot(root: str | Path, brief: dict[str, Any], *, family: str, stage_id: str, round_no: int) -> tuple[str, str]:
+def write_snapshot(
+    root: str | Path,
+    brief: dict[str, Any],
+    *,
+    family: str,
+    stage_id: str,
+    round_no: int,
+    run_no: int = 1,
+) -> tuple[str, str]:
     """把简报写成 JSON 快照，返回 (相对路径, sha256)。同内容重复写会跳过（幂等）。"""
-    rel = snapshot_path(family, stage_id, round_no)
+    rel = snapshot_path(family, stage_id, round_no, run_no)
     target = path_policy.resolve_write(root, rel)
     payload = (canonical(brief) + "\n").encode("utf-8")
     if target.is_file() and target.read_bytes() == payload:

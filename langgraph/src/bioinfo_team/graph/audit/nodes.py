@@ -61,6 +61,7 @@ class AuditContext:
     stage_id: str
     round_no: int
     parent_thread: str = ""
+    run_no: int = 1
     deliverable_dir: str = "deliverable"
     findings_limit: int = 20
     report_max_kb: int = 64
@@ -81,9 +82,10 @@ class AuditContext:
 
     @property
     def report_path(self) -> str:
+        """框架预分配的报告路径；第 2 轮及以后的 run 带 `__run<n>` 后缀，不覆盖上一轮（NF-2）。"""
         if self.family == "step":
-            return path_policy.audit_step_report_path(self.stage_id, self.round_no)
-        return path_policy.audit_final_report_path(self.round_no)
+            return path_policy.audit_step_report_path(self.stage_id, self.round_no, self.run_no)
+        return path_policy.audit_final_report_path(self.round_no, self.run_no)
 
     @property
     def brief_path(self) -> str:
@@ -113,12 +115,13 @@ def bind(fn, cfg: AuditContext):
 def open_brief(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     """确定性：校验四键 → 落盘快照 → 预分配报告路径。模型不参与。"""
     normalized = brief_mod.normalize(state.get("brief") or {}, root=cfg.ctx.project_root)
-    rel, sha = brief_mod.write_snapshot(
+    rel, _file_sha = brief_mod.write_snapshot(
         cfg.ctx.project_root,
         normalized,
         family=cfg.family,
         stage_id=cfg.stage_id,
         round_no=cfg.round_no,
+        run_no=cfg.run_no,
     )
     return {
         "brief": normalized,
@@ -127,7 +130,11 @@ def open_brief(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
         "round": cfg.round_no,
         "report_path": cfg.report_path,
         "brief_path": rel,
-        "brief_sha256": sha,
+        # 台账用的指纹：对"规范化后的四键"算 sha256（和主图复用判定同一个函数）
+        "brief_sha256": brief_mod.sha256_of(normalized),
+        # 主库身份：主库被挪走/重建后 token 会变，审核结论一律作废（NF-1）
+        "main_instance": str(getattr(cfg.ctx, "run_instance", "") or ""),
+        "run_id": cfg.parent_thread,
         "findings": [],
         "findings_dropped": 0,
         "evidence": [],
@@ -509,6 +516,7 @@ def run_audit(
         stage_id=stage_id,
         round_no=int(round_no),
         parent_thread=str(getattr(ctx, "parent_thread", "") or ""),
+        run_no=int(getattr(ctx, "run_no", 1) or 1),
         deliverable_dir=str(getattr(ctx, "audit_deliverable_dir", "deliverable") or "deliverable"),
         findings_limit=int(getattr(ctx, "audit_findings_limit", 20) or 20),
         report_max_kb=int(getattr(ctx, "audit_report_max_kb", 64) or 64),
@@ -518,6 +526,13 @@ def run_audit(
         requirement_items=list(requirement_items or []),
         audit_report_paths=list(audit_report_paths or []),
     )
+
+    try:
+        normalized = brief_mod.normalize(brief, root=ctx.project_root)
+    except brief_mod.BriefError as exc:
+        raise AuditFailure(family, stage_id, round_no, f"BriefError: {exc}") from exc
+    brief_sha = brief_mod.sha256_of(normalized)
+    main_instance = str(getattr(ctx, "run_instance", "") or "")
 
     if family == "step":
         thread_id = checkpointer.audit_step_thread_id(cfg.parent_thread, stage_id, round_no)
@@ -534,10 +549,22 @@ def run_audit(
         }
         snapshot = graph.get_state(config)
         values = dict(snapshot.values or {})
+        if values.get("verdict"):
+            # 复用必须同时对上：brief 指纹 + 主库 run 身份 + run 命名空间（NF-1）；
+            # 任一不符就作废这条旧存档，真重审，绝不静默拿旧"通过"。
+            same = (
+                str(values.get("brief_sha256", "")) == brief_sha
+                and str(values.get("main_instance", "")) == main_instance
+                and str(values.get("run_id", "")) == cfg.parent_thread
+            )
+            if not same:
+                checkpointer.drop_audit_thread(ctx.state_dir, thread_id)
+                snapshot = graph.get_state(config)
+                values = {}
         reused = bool(values.get("verdict"))
         if not reused:
             try:
-                graph.invoke({"brief": dict(brief)}, config)
+                graph.invoke({"brief": dict(normalized)}, config)
             except (ModelError, brief_mod.BriefError, verdict_mod.VerdictError, StateContractError) as exc:
                 raise AuditFailure(family, stage_id, round_no, f"{type(exc).__name__}: {exc}") from exc
             _maybe_crash_post(ctx, stage_id)
@@ -556,7 +583,6 @@ def run_audit(
         "verdict": str(values.get("verdict", "")),
         "findings": list(values.get("findings") or []),
         "findings_dropped": int(values.get("findings_dropped", 0) or 0),
-        "findings": list(values.get("findings") or []),
         "evidence": list(values.get("evidence") or []),
         "blocked_reads": list(values.get("blocked_reads") or []),
         "provider": str(getattr(ctx.model, "provider", "") or ""),
@@ -578,14 +604,21 @@ def run_audit(
 
 
 def _find_run(
-    state: dict[str, Any], family: str, stage_id: str, round_no: int, run_id: str
+    state: dict[str, Any],
+    family: str,
+    stage_id: str,
+    round_no: int,
+    run_id: str,
+    brief_sha256: str,
 ) -> dict[str, Any] | None:
+    """台账里找"完全同一轮审核"：run_id + brief 指纹 + family + stage + round 全对上才算复用（NF-1）。"""
     for item in state.get("audit_runs") or []:
         if (
             str(item.get("family")) == family
             and str(item.get("stage_id")) == stage_id
             and int(item.get("round", 0) or 0) == int(round_no)
             and str(item.get("run_id", "")) == run_id
+            and str(item.get("brief_sha256", "")) == brief_sha256
         ):
             return item
     return None
@@ -676,10 +709,14 @@ def audit_step_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     stage_id = str(runtime.get("stage_id", ""))
     round_no = int(runtime.get("round", 1) or 1)
     run_id = str(getattr(ctx, "parent_thread", "") or "")
-    if _find_run(state, "step", stage_id, round_no, run_id):
+    brief = projection.audit_brief(state)
+    try:
+        brief_sha = brief_mod.sha256_of(brief_mod.normalize(brief, root=ctx.project_root))
+    except brief_mod.BriefError as exc:
+        return _failure_update(AuditFailure("step", stage_id, round_no, f"BriefError: {exc}"))
+    if _find_run(state, "step", stage_id, round_no, run_id, brief_sha):
         return {}
 
-    brief = projection.audit_brief(state)
     try:
         result = run_audit("step", brief, ctx=ctx, stage_id=stage_id, round_no=round_no)
     except AuditFailure as exc:
@@ -751,7 +788,12 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     final_count = _rework_count(state, "final", last_stage)
     round_no = final_count + 1
     run_id = str(getattr(ctx, "parent_thread", "") or "")
-    if _find_run(state, "final", last_stage, round_no, run_id):
+    final_brief = projection.final_brief(state)
+    try:
+        brief_sha = brief_mod.sha256_of(brief_mod.normalize(final_brief, root=ctx.project_root))
+    except brief_mod.BriefError as exc:
+        return _failure_update(AuditFailure("final", last_stage, round_no, f"BriefError: {exc}"))
+    if _find_run(state, "final", last_stage, round_no, run_id, brief_sha):
         return {}
 
     expected: list[str] = []
@@ -771,7 +813,7 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     try:
         result = run_audit(
             "final",
-            projection.final_brief(state),
+            final_brief,
             ctx=ctx,
             stage_id=last_stage,
             round_no=round_no,

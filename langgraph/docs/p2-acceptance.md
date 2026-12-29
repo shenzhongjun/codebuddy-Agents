@@ -184,3 +184,65 @@ P1 的回归调整（只是断言跟着新行为走，功能没退化）：
 | `independence.check_read` 签名 | 去掉 `own_brief`（改为一律拒绝 `audit_briefs/`），新增 `root=`（真实路径判定）；`Decision` 多一个 `path` |
 | `audit/brief.py::normalize` 签名 | `own_brief=` 改为 `root=`，`baseline_paths` 会被规范化后再存 |
 | 新夹具 | `audit_many_findings.toml`（MF-3）、`audit_final_reject3.toml`（MF-6/C8 三阶段） |
+
+## 8. 整改二（复验"不通过"后的 NF-1 / NF-2 / M-3）
+
+复验结论：不通过。三条全部改完，`Ran 150 tests ... OK`（整改二前 145，新增 5 个）。
+仍然全程 `provider=mock`，0 次真模型调用。
+
+### NF-1 审核复用只认 verdict、不认 brief（高）—— 已修
+
+- 复用判据收紧为**四项全对**：`run_id`（父图 thread 命名空间）+ `brief_sha256`（对规范化后的四键算 sha256）
+  + `family` + `stage_id` + `round`；台账里 `audit_runs` 的每一条都带 `brief_sha256`，`_find_run` 五个键一起比。
+- 主库身份：`run.instance`（每轮一次，`uuid4`，随 state 落盘）+ 审核存档里的 `main_instance`。
+  两者不一致（主库被挪走/重建）→ 该审核 thread 直接 `drop_audit_thread` 删掉，**真重审**。
+- 子图入口也加了这道闸：`run_audit()` 发现同 thread 已有 verdict 但
+  brief 指纹 / 主库实例号 / run 命名空间任一不符，就先删档再 invoke，绝不会拿到上一次的"通过"。
+- `doctor` 新增「审核库与主库一致（stale）」检查（`checkpointer.audit_stale_threads`）：
+  审核库里凡是 `main_instance` 在主库找不到的 thread 都算 stale，有就 FAIL 并给出首个 thread。
+- `state.py` 的版本不兼容提示补了一句：审核库 `<state_dir>/checkpoints_audit.sqlite` 必须与主库一起备份/重建。
+- 证据：
+  - `test_audit_stale.py::test_moved_main_db_does_not_reuse_audit_verdict`（审核员那条复现：
+    跑 `audit_escalate` → `mv checkpoints.sqlite …bak` → 重跑：仍 exit 1、`escalate:stage1`、
+    审核存档 `main_instance` 换成新实例号 = 真重审，不是复用）；
+  - `::test_changed_brief_forces_reauth`（同 thread 换 brief → 旧结论作废，`brief_sha256` 换成新指纹）；
+  - `::test_doctor_flags_stale_audit_threads`（挪走主库后 doctor 报 FAIL、提示 stale 4 个）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_audit_stale -v`
+
+### NF-2 run 级报告路径与残留（中）—— 已修
+
+- 报告路径按 run 分家（首个 run 保持旧命名，免得 P1/B 回归集体改断言）：
+  `审核1-<stage>-r<n>.md` → 第 2 轮起是 `审核1-<stage>-r<n>__run2.md`；
+  `审核2-r<n>.md` → `审核2-r<n>__run2.md`；`工作报告.md` → `工作报告__run2.md`；
+  `工作报告-未完成.md` → `工作报告-未完成__run2.md`；简报快照同理 `…_r<n>__run2.json`。
+- `status` 默认看**最新一轮**（`find_thread` 取 run 序号最大的 thread），并在第一行标 `（run 2）`；
+  阻断轮读到的是自己那份"未完成"报告，不会再拿上一轮的"已完成"充数。
+- 明确留下的边界（写在这里，不藏着）：执行体的阶段报告仍是 P1 命名 `reports/<stage>.md`，
+  第二轮会覆盖同名文件（P1 接口与 B 组断言都依赖这个名字，本轮不动）；审核报告、收工报告、简报快照都已按 run 分家。
+- 证据：`test_audit_idempotent.py::test_blocked_second_run_keeps_first_run_artifacts`
+  （run1 通过 → run2 `--new-run` 终审升级阻断：`审核1-stage1-r1.md` 与 `工作报告.md` **字节级不变**、
+  run2 产出 `审核1-stage1-r1__run2.md` 与 `工作报告-未完成__run2.md`、没有 `工作报告__run2.md`、
+  status 显示 `run 2` + `blocked`）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_audit_idempotent -v`
+
+### M-3 终审升级零用例（中低）—— 已补
+
+- 证据：`test_audit_failure.py::test_final_escalate_blocks`（`audit_final_escalate.toml` 端到端：
+  终审 verdict=升级 → exit 1、`stage_runtime.status=blocked`、blocker `escalate:final`、
+  没有 `工作报告.md`、有 `工作报告-未完成.md`、审核报告结论段写"升级"）。
+- 另加了 `audit_final_escalate3.toml`（与 `audit_pass` 同计划同执行、只有终审改判升级），
+  供 NF-2 的第二轮用，避免派活文档内容不同触发 `ReportConflict`。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_audit_failure -v`
+
+### 整改二的接口变化（补记）
+
+| 变化 | 说明 |
+| --- | --- |
+| `run.instance` | `RunInfo` 新增字段：本轮主库实例号（`uuid4`），随 state 落盘；名字避开禁用键 `token` |
+| `StepAuditState.main_instance` / `.run_id` | 新增两个通道，供复用判定与 stale 检测（仍不含 `executor_claims`） |
+| `AuditContext.run_no` | 新增：报告路径按 run 分家 |
+| `path_policy` | 新增 `done_report_path(run_no)`；`audit_step_report_path` / `audit_final_report_path` / `blocked_report_path` 加 `run_no` 参数 |
+| `brief.write_snapshot` / `snapshot_path` | 加 `run_no`，第 2 轮起快照名带 `__run<n>` |
+| `checkpointer` | 新增 `run_no_of` / `drop_audit_thread` / `audit_stale_threads`；`find_thread` 改为取最新一轮 |
+| `status` | 多一列 `run_no`，首行显示 `（run n）` |
+| 新夹具 | `audit_final_escalate.toml`（M-3）、`audit_final_escalate3.toml`（NF-2） |

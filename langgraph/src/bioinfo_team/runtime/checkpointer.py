@@ -177,6 +177,73 @@ def next_run_no(existing_threads: list[str], project_name: str) -> int:
     return highest + 1
 
 
+def run_no_of(thread_id: str) -> int:
+    """主图 thread → run 序号：`proj:<名>` 是第 1 轮，`proj:<名>#<n>` 是第 n+1 轮。"""
+    match = RUN_SUFFIX_RE.match(thread_id or "")
+    if not match:
+        return 1
+    return int(match.group("no")) + 1
+
+
+def drop_audit_thread(state_dir: str | Path, thread_id: str) -> bool:
+    """把审核库里某个 thread 的存档整条删掉（旧结论作废、强制重审时用）。
+
+    能拿到 saver.delete_thread 就用它；拿不到就退回直接删表行（两个库都是我们自己的文件）。
+    """
+    store = open_audit_store(state_dir)
+    try:
+        deleter = getattr(store.saver, "delete_thread", None)
+        if callable(deleter):
+            deleter(thread_id)
+            return True
+        conn = getattr(store.saver, "conn", None)
+        if conn is None:
+            return False
+        with conn:
+            for table in ("writes", "checkpoints"):
+                try:
+                    conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (thread_id,))
+                except sqlite3.Error:
+                    return False
+        return True
+    finally:
+        store.close()
+
+
+def audit_stale_threads(state_dir: str | Path) -> list[str]:
+    """审核库里"主库已经找不到对应 run"的 thread（主库被挪走/重建后就是这种）。
+
+    判据：审核存档里的 `main_instance` 不在主库现存任一 `run.token` 里；没有 token 的旧存档按 run_id 近似。
+    """
+    state_dir = Path(state_dir).expanduser()
+    live_tokens: set[str] = set()
+    live_threads: set[str] = set()
+    if (state_dir / DB_NAME).is_file():
+        store = open_store(state_dir)
+        try:
+            for thread in list_threads(store.saver):
+                live_threads.add(thread)
+                config = {"configurable": {"thread_id": thread}}
+                for item in store.saver.list(config):
+                    values = dict((getattr(item, "checkpoint", {}) or {}).get("channel_values") or {})
+                    token = str((values.get("run") or {}).get("instance", "") or "")
+                    if token:
+                        live_tokens.add(token)
+        finally:
+            store.close()
+    stale: list[str] = []
+    for item in dump_audit_values(state_dir):
+        values = item.get("values") or {}
+        token = str(values.get("main_instance", "") or "")
+        run_id = str(values.get("run_id", "") or "")
+        if token:
+            if token not in live_tokens:
+                stale.append(item["thread_id"])
+        elif run_id and run_id not in live_threads:
+            stale.append(item["thread_id"])
+    return sorted(set(stale))
+
+
 def list_threads(saver: Any) -> list[str]:
     try:
         return sorted({item.config["configurable"]["thread_id"] for item in saver.list(None)})

@@ -66,6 +66,20 @@ class AuditFailureCase(unittest.TestCase):
         self.assertIn("升级", audit_report.splitlines()[0], "审核报告结论段要写升级")
         self.assertIn("人工裁定", audit_report)
 
+    def test_final_escalate_blocks(self) -> None:
+        """M-3：终审 verdict=升级 → 退出 1、blocked、escalate:final、没有收工报告。"""
+        code, err, proj, state = self._run("audit_final_escalate.toml")
+        self.assertEqual(code, 1, f"终审升级必须退出 1：{err}")
+        self.assertEqual(state["stage_runtime"]["status"], "blocked")
+        self.assertIn("escalate:final", state["blockers"])
+        self.assertEqual(state["final_audit"]["verdict"], "升级")
+
+        names = {path.name for path in (proj / "reports").iterdir() if path.is_file()}
+        self.assertNotIn("工作报告.md", names)
+        self.assertIn("工作报告-未完成.md", names)
+        final_report = (proj / "reports" / "审核2-r1.md").read_text(encoding="utf-8")
+        self.assertIn("升级", final_report.splitlines()[0])
+
     def test_verdict_reject_without_findings_is_failure(self) -> None:
         with self.assertRaises(verdict_mod.VerdictError):
             verdict_mod.normalize({"verdict": "打回", "findings": [], "evidence": ["x"]})

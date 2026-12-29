@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,10 @@ class RunContext:
     current_round: int = 1
     # 当前主图 thread（`proj:<名>` 或 `proj:<名>#<n>`）：审核 thread 的命名空间由它推导
     parent_thread: str = ""
+    # run 序号（1 = 首轮，2 = 第一次 --new-run）：报告文件名按它加后缀，互不覆盖（NF-2）
+    run_no: int = 1
+    # 主库身份令牌：主库重建后会变，用来判定审核库里的结论是否 stale（NF-1）
+    run_instance: str = ""
     candidate_refs: list[str] | None = None
     executor_fixed: bool = False
     json_retries: int = 1
@@ -337,6 +342,10 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
         # 审核 thread 要带这一步的 run 命名空间（`proj:<名>` 或 `proj:<名>#<n>`），
         # 否则 --new-run 会命中上一轮的审核结果（MF-4）
         ctx.parent_thread = thread_id
+        ctx.run_no = checkpointer.run_no_of(thread_id)
+        if not ctx.run_instance:
+            prior_token = str(((snapshot.values or {}).get("run") or {}).get("instance") or "")
+            ctx.run_instance = prior_token or uuid.uuid4().hex[:16]
         try:
             if resume:
                 graph.invoke(None, config)
@@ -389,15 +398,13 @@ def peek_state(state_dir: str | Path, thread_id: str) -> dict[str, Any]:
 
 
 def find_thread(store: checkpointer.CheckpointStore, project_name: str) -> str | None:
+    """默认看**最新一轮**（`#<n>` 最大的那个），不是永远看首轮，免得旧的"已完成"遮住新跑的阻断（NF-2）。"""
     threads = checkpointer.list_threads(store.saver)
     main_id = checkpointer.main_thread_id(project_name)
-    if main_id in threads:
-        return main_id
-    candidates = [thread for thread in threads if thread.startswith(f"{main_id}#")]
+    candidates = [thread for thread in threads if thread == main_id or thread.startswith(f"{main_id}#")]
     if not candidates:
         return None
-    candidates.sort(key=lambda item: int(item.rsplit("#", 1)[1]))
-    return candidates[-1]
+    return max(candidates, key=checkpointer.run_no_of)
 
 
 def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
@@ -464,6 +471,7 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
     final_runs = [item for item in runs if str(item.get("family")) == "final"]
     return {
         "thread_id": thread_id,
+        "run_no": checkpointer.run_no_of(thread_id),
         "has_state": bool(values),
         "finished": finished,
         "mode": run.get("mode", ""),

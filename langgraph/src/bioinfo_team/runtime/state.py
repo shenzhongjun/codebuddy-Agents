@@ -91,6 +91,8 @@ class RunInfo(TypedDict):
     mode: Literal["fresh", "resume"]
     fake_now: str
     provider: str
+    # 主库"这一轮的实例号"（P2 整改二 / NF-1）：审核结论只在实例号一致时复用
+    instance: str
 
 
 class Provenance(TypedDict):
@@ -357,6 +359,9 @@ class StepAuditState(TypedDict, total=False):
     report_path: str  # 框架预分配，不由 LLM 命名
     brief_path: str
     brief_sha256: str
+    # 复用判定用的身份（NF-1）：父图 run 命名空间 + 主库这一轮的实例号
+    run_id: str
+    main_instance: str
 
 
 class FinalAuditState(StepAuditState, total=False):
@@ -401,6 +406,8 @@ def ensure_supported_version(found: int | None) -> None:
         f"存档版本不兼容：库里 state_version={found}，当前代码支持 "
         f"{MIN_SUPPORTED_VERSION}..{STATE_VERSION}。旧版本不做迁移。两步处理：\n"
         f"  1) 备份：mv <state_dir>/checkpoints.sqlite <state_dir>/checkpoints.sqlite.v{found}.bak\n"
+        f"     审核库 <state_dir>/checkpoints_audit.sqlite 必须与主库一起备份/重建：\n"
+        f"     只挪主库会让审核台账变成 stale，复跑时会被判为「明确失败」，不会静默复用旧结论\n"
         f"  2) 重建：重跑 `bioinfo-team run ...`（会自动建新库）"
     )
 

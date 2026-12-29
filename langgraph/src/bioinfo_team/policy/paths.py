@@ -97,21 +97,37 @@ def stage_report_path(stage_id: str, round_no: int = 1) -> str:
     return f"reports/{stage_id}_r{int(round_no)}.md"
 
 
-def audit_step_report_path(stage_id: str, round_no: int) -> str:
+def _run_suffix(run_no: int) -> str:
+    """第 2 轮及以后的 run 加文件名后缀，保证不覆盖上一轮产物（NF-2）；首个 run 保持旧命名。"""
+    run_no = int(run_no or 1)
+    if run_no < 1:
+        raise JailError(f"run 序号超出范围：{run_no}")
+    return "" if run_no == 1 else f"__run{run_no}"
+
+
+def audit_step_report_path(stage_id: str, round_no: int, run_no: int = 1) -> str:
     check_stage_id(stage_id)
     if int(round_no) < 1 or int(round_no) > 9:
         raise JailError(f"round 超出范围：{round_no}")
-    return f"reports/审核1-{stage_id}-r{int(round_no)}.md"
+    return f"reports/审核1-{stage_id}-r{int(round_no)}{_run_suffix(run_no)}.md"
 
 
-def audit_final_report_path(round_no: int) -> str:
+def audit_final_report_path(round_no: int, run_no: int = 1) -> str:
     if int(round_no) < 1 or int(round_no) > 9:
         raise JailError(f"round 超出范围：{round_no}")
-    return f"reports/审核2-r{int(round_no)}.md"
+    return f"reports/审核2-r{int(round_no)}{_run_suffix(run_no)}.md"
 
 
-def blocked_report_path() -> str:
-    return REPORT_BLOCKED
+def blocked_report_path(run_no: int = 1) -> str:
+    if int(run_no or 1) == 1:
+        return REPORT_BLOCKED
+    return f"reports/工作报告-未完成{_run_suffix(run_no)}.md"
+
+
+def done_report_path(run_no: int = 1) -> str:
+    if int(run_no or 1) == 1:
+        return REPORT_DONE
+    return f"reports/工作报告{_run_suffix(run_no)}.md"
 
 
 def dispatch_path(stage_id: str, round_no: int = 1) -> str:

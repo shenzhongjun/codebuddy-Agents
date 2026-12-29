@@ -193,7 +193,7 @@ def write_report(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     else:
         lines.append("（无）")
 
-    rel_path = path_policy.REPORT_DONE
+    rel_path = path_policy.done_report_path(int(getattr(ctx, "run_no", 1) or 1))
     artifact, _skipped = reports.write_text(
         ctx.project_root,
         rel_path,
@@ -289,7 +289,7 @@ def mark_blocked(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         ]
     )
 
-    rel_path = path_policy.blocked_report_path()
+    rel_path = path_policy.blocked_report_path(int(getattr(ctx, "run_no", 1) or 1))
     artifact, _skipped = reports.write_text(
         ctx.project_root,
         rel_path,

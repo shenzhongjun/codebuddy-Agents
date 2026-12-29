@@ -159,5 +159,51 @@ class AuditIdempotentCase(unittest.TestCase):
         self.assertTrue((proj / "reports" / "工作报告.md").is_file())
 
 
+    def test_blocked_second_run_keeps_first_run_artifacts(self) -> None:
+        """NF-2：run1 通过 → run2 阻断；run1 的审核报告与收工报告一个字都不能被改。"""
+        tmp = H.tmpdir()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        proj = H.copy_project(tmp_path)
+        state_dir = tmp_path / "state"
+        reports = proj / "reports"
+        with H.env(**H.standard_env(tmp_path, script="audit_pass.toml")):
+            code1, _out1, err1 = H.run_cli([
+                "run", "--project", "demo", "--root", str(proj), "--type", "gwas",
+            ])
+            self.assertEqual(code1, 0, err1)
+            first_audit = (reports / "审核1-stage1-r1.md").read_bytes()
+            first_done = (reports / "工作报告.md").read_bytes()
+            first_state = H.state_of(state_dir)
+            first_paths = dict(first_state["report_paths"])
+
+        with H.env(**H.standard_env(tmp_path, script="audit_final_escalate3.toml")):
+            code2, _out2, err2 = H.run_cli([
+                "run", "--project", "demo", "--root", str(proj), "--type", "gwas", "--new-run",
+            ])
+            self.assertEqual(code2, 1, f"第二轮（终审升级）必须阻断：{err2}")
+            status = H.run_cli(["status", "--project", "demo"])
+
+        # run1 的产物原样（字节级）
+        self.assertEqual((reports / "审核1-stage1-r1.md").read_bytes(), first_audit,
+                         "run2 不许覆盖 run1 的审核报告")
+        self.assertEqual((reports / "工作报告.md").read_bytes(), first_done,
+                         "run2 不许覆盖 run1 的收工报告")
+        self.assertEqual(first_paths["audit:step:stage1:r1"], "reports/审核1-stage1-r1.md")
+        self.assertEqual(first_paths["工作报告"], "reports/工作报告.md")
+
+        # run2 自己的报告带 __run2 后缀，且只有"未完成"那份
+        names = {path.name for path in reports.iterdir() if path.is_file()}
+        self.assertIn("审核1-stage1-r1__run2.md", names)
+        self.assertIn("工作报告-未完成__run2.md", names)
+        self.assertNotIn("工作报告__run2.md", names, "阻断轮绝不能写已完成报告")
+
+        # status 看的是最新一轮，不能显示旧的"已完成"
+        out = status[1]
+        self.assertIn("run 2", out)
+        self.assertIn("blocked", out)
+        self.assertIn("工作报告-未完成__run2.md", out)
+
+
 if __name__ == "__main__":
     unittest.main()

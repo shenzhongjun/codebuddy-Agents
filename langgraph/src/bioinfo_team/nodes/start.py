@@ -30,6 +30,8 @@ def on_run_start(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "mode": ctx.mode,
         "fake_now": ctx.fake_now,
         "provider": ctx.provider,
+        # 主库身份令牌：主库被挪走/重建后令牌会变，审核库里的旧结论一律作废（NF-1）
+        "instance": str(getattr(ctx, "run_instance", "") or ""),
     }
     return {
         "project": project,

@@ -316,6 +316,19 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
         results.append(f"{label} → {'allow' if decision.allowed else decision.rule}")
     checks.append(_check("审核读黑名单生效（含规范化）", blacklist_ok, "；".join(results)))
 
+    # 主库与审核库必须成对：主库被挪走/重建后，审核库里那些 thread 就是 stale，不能拿来复用（NF-1）
+    try:
+        stale = checkpointer.audit_stale_threads(state_dir)
+        checks.append(_check(
+            "审核库与主库一致（stale）",
+            not stale,
+            "无 stale 审核 thread" if not stale
+            else f"{len(stale)} 个审核 thread 在主库找不到对应 run（首个：{stale[0]}）；"
+                 f"两库要一起备份/重建，复跑时这些旧结论会被作废重审",
+        ))
+    except checkpointer.CheckpointError as exc:  # pragma: no cover
+        checks.append(_check("审核库与主库一致（stale）", None, str(exc).splitlines()[0]))
+
     checks.append(_check_script(args))
 
     secrets = _expand(settings.get("paths", {}).get("secrets_file", "~/.config/bioinfo-team/secrets.toml"))
@@ -703,7 +716,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def _print_status(data: dict) -> None:
-    print(f"thread_id：{data['thread_id']}")
+    print(f"thread_id：{data['thread_id']}（run {data.get('run_no', 1)}）")
     print(f"模式：{data['mode'] or '（无存档）'}｜provider：{data['provider'] or '（无）'}")
     print(f"检查点数：{data['checkpoints']}｜最后节点：{data['last_node']}")
     print(f"游标：{data['cursor']}/{data['stages_total']}")
