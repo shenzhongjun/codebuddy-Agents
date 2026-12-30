@@ -1,0 +1,110 @@
+# mvp_m0_rehearsal 剧本：与真跑沙箱（mvp-gwas-tmpl，2 阶段只读复核）同构的离线排练。
+# 用途：M0 真跑前证明"图上能走到终点、交接对账认执行体产物、审核结论能写回主 state"。
+# 同一份剧本跑两种模式：
+#   - EXECUTOR_FIXED=1（M0 真跑形态）：执行体走固定只读清单，剧本里的 executor 条目不会被用到；
+#   - EXECUTOR_FIXED=0（M1 形态预演）：执行体自己多轮调只读工具并写阶段报告。
+# 全部假名假数字；同 (node,stage,round,turn) 恒定同响应。
+
+version = 1
+name = "mvp_m0_rehearsal"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [
+  {"key": "项目类型", "value": "gwas", "source": "用户决策", "explicit": true},
+  {"key": "复核范围", "value": "只做两个阶段的只读核对，不跑生信分析", "source": "用户决策", "explicit": true},
+  {"key": "阶段1口径", "value": "inputs/sample.fam 行数应为 200", "source": "用户决策", "explicit": true},
+  {"key": "阶段2口径", "value": "inputs/lambda.txt 的 lambda 落在 0.9～1.1", "source": "用户决策", "explicit": true}
+], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "样本行数核对", "baseline_refs": ["inputs/sample.fam"],
+   "script_paths": [], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["sample.fam 行数为 200"]},
+  {"stage_id": "stage2", "name": "lambda 区间核对", "baseline_refs": ["inputs/lambda.txt"],
+   "script_paths": [], "expected_artifacts": ["reports/stage2.md"],
+   "checklist": ["lambda 落在 0.9～1.1"]}
+]}
+'''
+
+# ---------------------------------------------------------------- 执行体（仅 EXECUTOR_FIXED=0 时用到）
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 1
+tool_calls = [{ name = "shell.run", args = { cmd = "wc -l inputs/sample.fam" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 2
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 样本行数核对（mock 排练）\n\n- 命令：wc -l inputs/sample.fam\n- 结论：200 行，与需求口径一致\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 3
+text = "stage1 核对完成"
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+turn = 1
+tool_calls = [{ name = "shell.run", args = { cmd = "cat inputs/lambda.txt" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+turn = 2
+tool_calls = [{ name = "reports.write", args = { content = "# stage2 lambda 区间核对（mock 排练）\n\n- 命令：cat inputs/lambda.txt\n- 结论：lambda=1.02，落在 0.9～1.1\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage2"
+turn = 3
+text = "stage2 核对完成"
+
+# ---------------------------------------------------------------- 逐步审核
+# 第 1 轮同时试探：原始输入允许读，执行体报告与派活简报必须被拒（审核独立性）
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [
+  { name = "fs.stat", args = { path = "inputs/sample.fam" } },
+  { name = "fs.read", args = { path = "inputs/sample.fam" } },
+  { name = "fs.read", args = { path = "reports/stage1.md" } },
+  { name = "fs.read", args = { path = "supervisor/派活-stage1.md" } },
+]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕（执行体报告读取被拒，符合独立性要求）。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/sample.fam → 200 行（fs.stat + fs.read）", "inputs/lambda.txt → lambda=1.02（fs.read）"]}'''
+
+# ---------------------------------------------------------------- 终审
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/lambda.txt" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "两个阶段的检查单与产物已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/lambda.txt → lambda=1.02", "reports/stage1.md、reports/stage2.md 均存在"]}'''
+
+[[responses]]
+node = "write_report"
+text = "两个阶段的只读复核按计划跑完，并经逐步审核与终审（mock 排练小结）。"
