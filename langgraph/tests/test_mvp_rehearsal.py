@@ -28,14 +28,14 @@ def make_sandbox(root: Path) -> Path:
     (proj / "inputs" / "requirement.md").write_text(
         "# 只读复核需求（已确认，无歧义）\n"
         "- 项目类型：GWAS；本次只做两个阶段的只读复核，不跑任何生信分析脚本。\n"
-        "- 阶段1：核对样本文件 inputs/sample.fam 的行数是否为 200。\n"
+        "- 阶段1：核对样本文件 inputs/sample.fam 的行数是否为 50。\n"
         "- 阶段2：核对 inputs/lambda.txt 中的 lambda 数值是否在 0.9～1.1 之间。\n"
         "- 所有口径均已由用户确认，没有需要追问的歧义（ambiguities 输出 []）。\n"
         "- 每阶段只需产出框架阶段报告，不新增数据交付文件。\n",
         encoding="utf-8",
     )
     (proj / "inputs" / "sample.fam").write_text(
-        "".join(f"FAM{i} IND{i} 0 0 1 1\n" for i in range(1, 201)), encoding="utf-8"
+        "".join(f"FAM{i} IND{i} 0 0 1 1\n" for i in range(1, 51)), encoding="utf-8"
     )
     (proj / "inputs" / "lambda.txt").write_text("lambda\t1.02\n", encoding="utf-8")
     (proj / "refs.txt").write_text(

@@ -14,7 +14,7 @@ text = '''
 {"items": [
   {"key": "项目类型", "value": "gwas", "source": "用户决策", "explicit": true},
   {"key": "复核范围", "value": "只做两个阶段的只读核对，不跑生信分析", "source": "用户决策", "explicit": true},
-  {"key": "阶段1口径", "value": "inputs/sample.fam 行数应为 200", "source": "用户决策", "explicit": true},
+  {"key": "阶段1口径", "value": "inputs/sample.fam 行数应为 50", "source": "用户决策", "explicit": true},
   {"key": "阶段2口径", "value": "inputs/lambda.txt 的 lambda 落在 0.9～1.1", "source": "用户决策", "explicit": true}
 ], "ambiguities": []}
 '''
@@ -25,7 +25,7 @@ text = '''
 {"stages": [
   {"stage_id": "stage1", "name": "样本行数核对", "baseline_refs": ["inputs/sample.fam"],
    "script_paths": [], "expected_artifacts": ["reports/stage1.md"],
-   "checklist": ["sample.fam 行数为 200"]},
+   "checklist": ["sample.fam 行数为 50"]},
   {"stage_id": "stage2", "name": "lambda 区间核对", "baseline_refs": ["inputs/lambda.txt"],
    "script_paths": [], "expected_artifacts": ["reports/stage2.md"],
    "checklist": ["lambda 落在 0.9～1.1"]}
@@ -43,7 +43,7 @@ tool_calls = [{ name = "shell.run", args = { cmd = "wc -l inputs/sample.fam" } }
 node = "executor"
 stage = "stage1"
 turn = 2
-tool_calls = [{ name = "reports.write", args = { content = "# stage1 样本行数核对（mock 排练）\n\n- 命令：wc -l inputs/sample.fam\n- 结论：200 行，与需求口径一致\n" } }]
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 样本行数核对（mock 排练）\n\n- 命令：wc -l inputs/sample.fam\n- 结论：50 行，与需求口径一致\n" } }]
 
 [[responses]]
 node = "executor"
@@ -88,7 +88,7 @@ text = "已按检查单取证完毕（执行体报告读取被拒，符合独立
 
 [[responses]]
 node = "audit_step_verdict"
-text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/sample.fam → 200 行（fs.stat + fs.read）", "inputs/lambda.txt → lambda=1.02（fs.read）"]}'''
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/sample.fam → 50 行（fs.read 全文计数）", "inputs/lambda.txt → lambda=1.02（fs.read）"]}'''
 
 # ---------------------------------------------------------------- 终审
 [[responses]]

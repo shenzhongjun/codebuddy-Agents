@@ -209,6 +209,70 @@ class StageLimitCase(unittest.TestCase):
             self.assertTrue(any("超出" in item for item in state["blockers"]), state["blockers"])
 
 
+# --------------------------------------------------------------------- 审核取证视图
+
+
+class AuditInspectViewCase(unittest.TestCase):
+    """m0-01 真跑暴露的问题：审核员只凭 fs.stat 下结论、还编造未执行的动作。
+
+    这里把手算过的两条硬约束钉住，避免以后改视图时被悄悄删掉。
+    """
+
+    def test_rules_demand_real_reading_and_forbid_unverified_claims(self) -> None:
+        view = projection.audit_inspect_view(
+            {"baseline_paths": ["inputs/sample.fam"], "target_dir": "reports/",
+             "step_checklist": ["行数为 200"], "project_type": "gwas"},
+            evidence=[], blocked_reads=[], turns_left=3,
+        )
+        rules = "".join(view["rules"])
+        self.assertIn("fs.read", rules)
+        self.assertIn("不算取证", rules)
+        self.assertIn("框架确定性对账", rules)
+        self.assertIn("没有真正执行过", rules)
+        # m0-03：模型只看摘要索引就说"没取到正文"，这里钉住"正文在对话里"这句指路
+        self.assertIn("摘要索引", rules)
+        self.assertIn("工具 fs.read 结果", rules)
+
+
+# --------------------------------------------------------------------- 审核证据索引
+
+
+class AuditEvidenceLineCase(unittest.TestCase):
+    """m0-05 的教训：证据索引里必须有可数的机械事实，否则审核模型只能判“证据不足”。"""
+
+    def _result(self, **over):
+        from bioinfo_team.tools.registry import ToolResult
+        base = dict(
+            ok=True,
+            text="inputs/sample.fam size=982 sha256=abc…（截断=False）",
+            data={
+                "path": "inputs/sample.fam",
+                "content": "FAM1 IND1 0 0 1 1\nFAM2 IND2 0 0 1 1\n",
+                "sha256": "abc",
+                "size": 42,
+                "truncated": False,
+            },
+        )
+        base.update(over)
+        return ToolResult(**base)
+
+    def test_fs_read_evidence_carries_line_count_and_first_line(self) -> None:
+        from bioinfo_team.graph.audit import nodes as audit_nodes
+        line = audit_nodes.evidence_line("fs.read", "inputs/sample.fam", self._result())
+        self.assertIn("共 2 行", line)
+        self.assertIn("FAM1 IND1", line)
+
+    def test_truncated_read_is_labelled_as_partial(self) -> None:
+        from bioinfo_team.graph.audit import nodes as audit_nodes
+        result = self._result(data={
+            "path": "inputs/sample.fam", "content": "FAM1 IND1\n", "sha256": "abc",
+            "size": 99999, "truncated": True,
+        })
+        line = audit_nodes.evidence_line("fs.read", "inputs/sample.fam", result)
+        self.assertIn("截断", line)
+        self.assertNotIn("共 1 行", line, "截断时必须说明是部分，不能报成总数")
+
+
 # --------------------------------------------------------------------- M0-5
 
 

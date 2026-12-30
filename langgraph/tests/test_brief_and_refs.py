@@ -36,14 +36,14 @@ class BriefTest(unittest.TestCase):
 
 
 class TokenBudgetTest(unittest.TestCase):
-    """答复上限写进代码：默认 4000、需求/计划 8000、报告 8000，且兜底错误码明确。"""
+    """答复上限写进代码：默认 4000、需求/计划/审核 16000（m0-06 实测 8000 被推理吃光）、报告 8000。"""
 
     def test_defaults(self) -> None:
         from bioinfo_team.models import openai_compat
         from bioinfo_team.nodes import JSON_MAX_TOKENS, report
 
         self.assertEqual(openai_compat.DEFAULT_MAX_TOKENS, 4000)
-        self.assertEqual(JSON_MAX_TOKENS, 8000)
+        self.assertEqual(JSON_MAX_TOKENS, 16000)
         self.assertEqual(report.REPORT_MAX_TOKENS, 8000)
 
     def test_fallback_codes(self) -> None:

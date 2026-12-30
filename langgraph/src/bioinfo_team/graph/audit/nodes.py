@@ -166,6 +166,24 @@ def _deterministic_evidence(cfg: AuditContext, brief: dict[str, Any], blocked: l
 MAX_TOOL_CONTENT = 2000
 
 
+def evidence_line(name: str, path: str, result: Any) -> str:
+    """证据索引里的一条：`fs.read` 额外附上框架算出的机械事实（行数、首行）。
+
+    m0-01～m0-05 反复打回的直接原因：索引里只有 size/sha256，审核模型据此无法独立计数，
+    于是判"证据不足"。行数是纯机械量（和 sha256 同级），由框架算；**是否等于检查单口径仍由审核员判断**。
+    """
+    detail = result.digest()[:160]
+    body = result.data.get("content") if isinstance(getattr(result, "data", None), dict) else None
+    if name == "fs.read" and body:
+        lines = str(body).splitlines()
+        first = lines[0][:40] if lines else ""
+        if result.data.get("truncated"):
+            detail += f"，已读前 {len(lines)} 行（截断），首行={first!r}"
+        else:
+            detail += f"，共 {len(lines)} 行，首行={first!r}"
+    return f"{name} {path} → {detail}"
+
+
 def _tool_message(name: str, result: Any) -> str:
     """工具结果回灌给模型：`fs.read` 把正文带进上下文（state 只留路径 + 哈希 + 前 20 行）。"""
     body = result.data.get("content") if isinstance(getattr(result, "data", None), dict) else None
@@ -235,7 +253,7 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
             if decision.path and path != decision.path:
                 args["path"] = decision.path
             result = tools_registry.execute(name, args, cfg.ctx, cfg.profile)
-            evidence.append(f"{name} {decision.path or path} → {result.digest()[:160]}")
+            evidence.append(evidence_line(name, decision.path or path, result))
             transcript.append({"role": "user", "content": _tool_message(name, result)})
 
     return {

@@ -17,8 +17,10 @@ from ..runtime.state import ModelCall
 
 JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
-# 需求/计划要吐整段 JSON，推理模型也要 8000 才够（曾经不设上限拖到超时）
-JSON_MAX_TOKENS = 8000
+# 需求/计划/审核要吐整段 JSON，推理模型也要足够额度才够用。
+# P1.6 实测不设上限会把请求拖到超时；m0-06 实测 8000 也不够——终审视图（24 条证据 + 差异 + 回执）
+# 上一轮推理 token 就吃满 8000，返回 finish_reason=length 且正文 0 字。这里放到 16000。
+JSON_MAX_TOKENS = 16000
 
 SLOT_ROLE = {
     "supervisor": "supervisor",
@@ -129,7 +131,14 @@ def model_json_turn(
             return parse_json_block(response.text, node), calls
         except ModelError:
             if attempts > retries:
-                raise
+                # 诊断信息：空正文时最需要知道是不是推理 token 吃光了答复额度（P1.6 教训）
+                usage = response.usage or {}
+                reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                raise ModelError(
+                    f"节点 {node} 的响应不是合法 JSON：正文 {len(response.text or '')} 字，"
+                    f"finish_reason={response.finish_reason or '（空）'}，"
+                    f"总 token={usage.get('total_tokens')}，推理 token={reasoning}；不许靠猜补全"
+                ) from None
             attempts += 1
             response, call = model_turn(
                 ctx,
