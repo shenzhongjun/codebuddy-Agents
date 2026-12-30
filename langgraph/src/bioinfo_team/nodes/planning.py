@@ -14,9 +14,17 @@ from typing import Any
 from ..models.base import ModelRaised
 from ..policy import paths as path_policy
 from ..runtime import projection
-from ..runtime.state import MAX_STAGES
+from ..runtime.state import max_stages_limit
 from ..tools import references, reports
 from . import model_json_turn
+
+
+def _valid_stage_id(stage: dict[str, Any]) -> bool:
+    try:
+        path_policy.check_stage_id(str(stage.get("stage_id", "")))
+    except path_policy.JailError:
+        return False
+    return True
 
 
 def _stage_error(stage: dict[str, Any], root: str, index: int) -> list[str]:
@@ -64,13 +72,23 @@ def plan_stages(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         raise ModelRaised("ModelError", "plan_stages 的响应缺少 stages 列表")
 
     problems: list[str] = []
-    if not 1 <= len(raw_stages) <= MAX_STAGES:
-        problems.append(f"阶段数 {len(raw_stages)} 超出 1..{MAX_STAGES}")
+    limit = max_stages_limit()
+    if not 1 <= len(raw_stages) <= limit:
+        problems.append(f"阶段数 {len(raw_stages)} 超出 1..{limit}")
+    fixed = bool(getattr(ctx, "executor_fixed", False))
     stages: list[dict[str, Any]] = []
     for index, stage in enumerate(raw_stages):
         if not isinstance(stage, dict):
             problems.append(f"stages[{index}] 不是对象")
             continue
+        stage = dict(stage)
+        # 固定只读执行体（M0）只会写 reports/<stage_id>.md；模型若编别的产物路径，
+        # 交接对账必然对不上并空转返工，所以在这里统一规范化。stage_id 非法的情形
+        # 交给下面的 _stage_error 判 blocked，不拿非法 id 生成路径。
+        if fixed and _valid_stage_id(stage):
+            sid = str(stage.get("stage_id", ""))
+            stage["script_paths"] = []
+            stage["expected_artifacts"] = [path_policy.stage_report_path(sid)]
         problems.extend(_stage_error(stage, str(ctx.project_root), index))
         stages.append(
             {

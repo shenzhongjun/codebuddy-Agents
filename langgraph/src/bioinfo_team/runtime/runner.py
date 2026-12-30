@@ -132,13 +132,9 @@ class RunContext:
             raise UsageError(f"项目根不存在或不是目录：{root}")
         resolved = model_registry.resolve_model(provider, script_path=script_path)
         model = resolved.build()  # mock 缺剧本/假钟、真 provider 缺 model/key 都在这里报
-        if resolved.provider != model_registry.MOCK_PROVIDER:
-            # 额度闸门：P2 的审核槽位只接 mock；真审核要先做跨 provider 决策与成本实测
-            raise UsageError(
-                f"P2 不接真审核：审核槽位（audit-step / audit-final）必须是 mock，当前 provider="
-                f"{resolved.provider}。本期额度为 0，接真审核前需要先完成跨 provider 决策与单次成本实测；"
-                f"届时只改 config/models.toml 并去掉这道闸门，不改节点代码。"
-            )
+        # M0 起放开真模型：原来的"P2 不接真审核"总闸已移除。
+        # 成本总闸改由持久化 token 总账（models/token_ledger.py，20M 硬上限）负责，
+        # 调用次数闸与单进程 token 帽只作防失控护栏。
         refs = _load_refs(refs_path, root)
         audit = dict(audit_settings or {})
         reference = str(reference_dir or audit.get("reference_root") or "").strip()

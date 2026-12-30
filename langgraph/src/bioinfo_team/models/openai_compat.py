@@ -19,6 +19,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from .base import ChatModel, ChatRequest, ChatResponse, ModelConfigError, ModelError
+from . import token_ledger
 
 REQUIRED_FIELDS = ("provider", "model", "base_url", "api_key")
 DEFAULT_TIMEOUT_S = 300
@@ -97,6 +98,7 @@ class OpenAICompatModel(ChatModel):
         except ValueError:
             self.budget = DEFAULT_BUDGET
         self.calls: list[dict] = []  # 每次调用一条：node / token / 耗时（不含 prompt 与正文）
+        self._run_tokens = 0  # 本进程累计 token（只在配置了总账时用于单进程上限判断）
 
     @property
     def remaining(self) -> int:
@@ -115,6 +117,12 @@ class OpenAICompatModel(ChatModel):
         })
 
     # ------------------------------------------------------------------ 请求
+
+    def _spend(self, tokens: int) -> None:
+        """记账：本进程累计 + 全局总账（总账未配置时只累加进程内数字）。"""
+        charged = max(0, int(tokens))
+        self._run_tokens += charged
+        token_ledger.charge(charged)
 
     def _payload(self, request: ChatRequest) -> dict:
         payload: dict = {
@@ -149,6 +157,11 @@ class OpenAICompatModel(ChatModel):
             )
         started = time.monotonic()
         body = json.dumps(self._payload(request), ensure_ascii=False).encode("utf-8")
+        # 发请求前做预算预检：中文 UTF-8 约 3 字节/token，除以 2 属于偏高估（宁保守不少算）。
+        # 不够就抛错停下，绝不发 HTTP 请求，也不进网络重试。
+        prompt_est = max(1, len(body) // 2)
+        reserve = prompt_est + int(self._max_tokens(request))
+        token_ledger.check(reserve, self._run_tokens)
         http_request = urllib.request.Request(
             self.config.base_url,
             data=body,
@@ -165,27 +178,35 @@ class OpenAICompatModel(ChatModel):
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:ERROR_BODY_CHARS].decode("utf-8", errors="replace")
             self._record(request, "http_error", time.monotonic() - started, {}, f"HTTP {exc.code}")
+            # 5xx：服务端可能已推理并计费，保守记 prompt_est；4xx 明确拒绝通常未推理，记 0
+            self._spend(prompt_est if exc.code >= 500 else 0)
             raise ModelError(f"模型端点返回 HTTP {exc.code}：{detail}".strip()) from exc
         except urllib.error.URLError as exc:
             self._record(request, "network_error", time.monotonic() - started, {}, str(exc.reason))
+            self._spend(prompt_est)
             raise ModelError(f"连不上模型端点 {self.config.base_url}：{exc.reason}") from exc
         except TimeoutError as exc:
             self._record(request, "timeout", time.monotonic() - started, {}, "timeout")
+            self._spend(prompt_est)
             raise ModelError(f"模型端点超时（{self.timeout}s）：{self.config.base_url}") from exc
 
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             self._record(request, "bad_json", time.monotonic() - started, {}, str(exc))
+            self._spend(prompt_est)
             raise ModelError(f"模型端点返回的不是合法 JSON：{exc}") from exc
 
         choices = data.get("choices") or []
         if not choices:
             self._record(request, "no_choices", time.monotonic() - started, dict(data.get("usage") or {}), "无 choices")
+            self._spend(int((data.get("usage") or {}).get("total_tokens") or 0) or prompt_est)
             raise ModelError(f"模型端点没给 choices：{json.dumps(data, ensure_ascii=False)[:ERROR_BODY_CHARS]}")
         message = choices[0].get("message") or {}
         usage = dict(data.get("usage") or {})
         self._record(request, "ok", time.monotonic() - started, usage)
+        actual = int(usage.get("total_tokens") or 0)
+        self._spend(actual if actual > 0 else reserve)
         return ChatResponse(
             text=str(message.get("content") or ""),
             tool_calls=[self._tool_call(item) for item in (message.get("tool_calls") or [])],

@@ -12,11 +12,12 @@ P1 只实现"写"这一侧：audit_brief 不被任何节点使用（P2 审核子
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
 
-from .state import ProjectState
+from .state import ProjectState, max_stages_limit
 
 AUDIT_BRIEF_KEYS = ("baseline_paths", "target_dir", "step_checklist", "project_type")
 
@@ -33,6 +34,7 @@ OUTPUT_SCHEMA_REQUIREMENT = {
         "type": "array",
         "item": {"item": "str", "why": "str", "options": ["str"]},
     },
+    "note": "若需求文本已明确口径且没有真歧义，ambiguities 返回空数组 []，不要为凑项硬编歧义。",
 }
 
 OUTPUT_SCHEMA_PLAN = {
@@ -47,7 +49,7 @@ OUTPUT_SCHEMA_PLAN = {
             "name": "str",
             "baseline_refs": "array[str]，必须从 available_refs 里原样挑",
             "script_paths": "array[str]，只读试跑阶段一律给空数组（不跑流程脚本）",
-            "expected_artifacts": "array[str]，形如 reports/<stage_id>.md",
+            "expected_artifacts": 'array[str]，只读试跑固定写 ["reports/<stage_id>.md"]，且 stage_id 替换为本阶段 id',
             "checklist": "array[str]，非空",
         },
     },
@@ -72,12 +74,37 @@ def _inputs(project_root: str) -> list[str]:
     return paths[:40]
 
 
+def _input_excerpts(
+    project_root: str, *, max_files: int = 5, per_chars: int = 4000, total_chars: int = 12000
+) -> list[dict]:
+    """只读 inputs/ 下少量小文本片段，防大文件把上下文撑爆；只放相对路径。"""
+    root = Path(project_root) / "inputs"
+    out: list[dict] = []
+    if not root.is_dir():
+        return out
+    used = 0
+    allowed = {".md", ".txt", ".csv", ".tsv", ".json"}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        if len(out) >= max_files or used >= total_chars:
+            break
+        if path.suffix.lower() not in allowed or path.stat().st_size > 65536:
+            continue
+        rel = str(path.relative_to(Path(project_root))).replace("\\", "/")
+        text = path.read_text(encoding="utf-8", errors="replace")[:per_chars]
+        room = max(0, total_chars - used)
+        text = text[:room]
+        used += len(text)
+        out.append({"path": rel, "excerpt": text})
+    return out
+
+
 def requirement_view(state: ProjectState) -> dict[str, Any]:
     project = state.get("project") or {}
     return {
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
         "inputs": _inputs(project.get("root", "")),
+        "input_excerpts": _input_excerpts(project.get("root", "")),
         "output_schema": OUTPUT_SCHEMA_REQUIREMENT,
     }
 
@@ -86,6 +113,9 @@ def plan_view(state: ProjectState, refs: list[str] | None = None) -> dict[str, A
     requirement = state.get("requirement") or {}
     project = state.get("project") or {}
     available = list(refs or []) or _inputs(project.get("root", ""))
+    limit = max_stages_limit()
+    schema = copy.deepcopy(OUTPUT_SCHEMA_PLAN)
+    schema["stages"]["max_items"] = limit
     return {
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
@@ -93,9 +123,9 @@ def plan_view(state: ProjectState, refs: list[str] | None = None) -> dict[str, A
         "available_refs": available,
         "requirement_items": requirement.get("items", []),
         "ambiguities": requirement.get("ambiguities", []),
-        "max_stages": 8,
+        "max_stages": limit,
         "max_rework": 2,
-        "output_schema": OUTPUT_SCHEMA_PLAN,
+        "output_schema": schema,
     }
 
 

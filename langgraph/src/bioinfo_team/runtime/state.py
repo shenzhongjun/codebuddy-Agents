@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import operator
+import os
 from typing import Annotated, Any, Literal, TypedDict
 
 STATE_VERSION = 3
@@ -33,10 +34,27 @@ MAX_FIELD_BYTES = 16 * 1024
 MAX_STAGES = 8
 MAX_REWORK = 2
 RECURSION_LIMIT = 80
-EXECUTOR_MAX_TURNS = 8
-AUDIT_MAX_TURNS = 8
 SHELL_STDOUT_TAIL_LINES = 40
 SHELL_STDOUT_INLINE_BYTES = 8 * 1024
+
+
+def _env_int(name: str, default: int) -> int:
+    """读环境变量里的整数；缺省或写坏都用默认值（写坏不该让整个包 import 崩）。"""
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+# 轮数上限默认值不变，真跑沙箱时用环境变量收紧（M0/M1 省 token 的护栏）
+EXECUTOR_MAX_TURNS = _env_int("BIOINFO_TEAM_EXECUTOR_MAX_TURNS", 8)
+AUDIT_MAX_TURNS = _env_int("BIOINFO_TEAM_AUDIT_MAX_TURNS", 8)
+
+
+def max_stages_limit() -> int:
+    """本进程允许的最大阶段数（默认 8，可用 BIOINFO_TEAM_MAX_STAGES 收紧到 1..8）。"""
+    return max(1, min(_env_int("BIOINFO_TEAM_MAX_STAGES", MAX_STAGES), MAX_STAGES))
+
 
 PROJECT_TYPES = ("gwas", "methylation", "support")
 PROJECT_TYPE = Literal["gwas", "methylation", "support"]

@@ -2,7 +2,8 @@
 
 C9：剧本缺格 / 审核模型报错 / brief 非法 → audit_failed:<family>:<stage>:<round>、阶段 blocked、
     退出码 1、不产生"通过"报告。
-C11：provider 不是 mock → 退出码 2、信息写明"P2 不接真审核"，且在 socket 被拦的情况下零网络。
+C11（M0 起改口径）：provider 不是 mock 时不再有"P2 不接真审核"总闸；
+    真 provider 在 socket 被拦时仍然必须**响亮失败**（退出码 1、不写"已完成"工作报告），不许伪装成功。
 """
 
 from __future__ import annotations
@@ -131,7 +132,8 @@ class AuditFailureCase(unittest.TestCase):
 
 
 class QuotaGateCase(unittest.TestCase):
-    def test_real_provider_exits_2_without_network(self) -> None:
+    def test_real_provider_without_network_fails_loudly(self) -> None:
+        """M0 已移除"P2 不接真审核"总闸，真 provider 放行；这里守的是"零网络必须响亮失败"。"""
         tmp = H.tmpdir()
         self.addCleanup(tmp.cleanup)
         tmp_path = Path(tmp.name)
@@ -171,9 +173,10 @@ class QuotaGateCase(unittest.TestCase):
             socket.create_connection = original_create  # type: ignore[assignment]
             socket.getaddrinfo = original_resolve  # type: ignore[assignment]
 
-        self.assertEqual(code, 2, err)
-        self.assertIn("P2 不接真审核", err)
-        self.assertFalse((proj / "reports" / "工作报告.md").exists())
+        self.assertEqual(code, 1, err)
+        self.assertIn("测试期禁止联网", err, "失败原因必须是连不上端点，而不是悄悄走了别的路径")
+        self.assertNotIn("P2 不接真审核", err, "M0 起这道总闸已移除，不许再出现")
+        self.assertFalse((proj / "reports" / "工作报告.md").exists(), "零网络下不许产出'已完成'报告")
 
 
 if __name__ == "__main__":
