@@ -22,8 +22,8 @@ from ..runtime.state import blocked_reasons, pending_questions, resolve_model_bl
 from ..tools import reports
 from . import model_turn
 
-# 小结答复上限：推理模型的思考 token 也吃这个额度；实测 4000 仍被吃满，提到 8000
-REPORT_MAX_TOKENS = 8000
+# 小结答复上限：推理模型的思考 token 也吃这个额度；实测 4000 被吃满，8000 在 m0-07 仍被吃满（正文 0 字），提到 16000
+REPORT_MAX_TOKENS = 16000
 # 兜底错误码：模型没给正文 / 正文被长度截断
 EMPTY_SUMMARY_CODE = "model:empty_summary"
 LENGTH_SUMMARY_CODE = "model:length_truncated"

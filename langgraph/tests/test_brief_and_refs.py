@@ -44,7 +44,7 @@ class TokenBudgetTest(unittest.TestCase):
 
         self.assertEqual(openai_compat.DEFAULT_MAX_TOKENS, 4000)
         self.assertEqual(JSON_MAX_TOKENS, 16000)
-        self.assertEqual(report.REPORT_MAX_TOKENS, 8000)
+        self.assertEqual(report.REPORT_MAX_TOKENS, 16000)
 
     def test_fallback_codes(self) -> None:
         from bioinfo_team.nodes import report
