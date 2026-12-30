@@ -1,0 +1,66 @@
+# audit_stage_dash 剧本：单阶段，stage_id 用带短横的 `stage-1`（NF-3）
+# 用途：验证阶段 ID 正则 `[A-Za-z0-9_-]+`、`resolve_run_path` 对 `reports/stage-1.md` 的 run 解析
+version = 1
+name = "audit_stage_dash"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "gwas", "source": "客户需求", "explicit": true}], "ambiguities": []}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage-1", "name": "质控", "baseline_refs": ["inputs/ref-gwas.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage-1.md"],
+   "checklist": ["样本数复核"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage-1"
+round = 1
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage-1 质控报告（mock）\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage-1"
+round = 1
+turn = 2
+text = "stage-1 完成"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-gwas.tsv → 存在"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-gwas.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["reports/stage-1.md → 已落地"]}'''
+
+[[responses]]
+node = "write_report"
+text = "带短横的阶段跑完并审核通过（mock 小结）。"

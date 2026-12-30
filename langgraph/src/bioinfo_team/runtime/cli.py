@@ -316,18 +316,31 @@ def collect_checks(args: argparse.Namespace, settings: dict) -> list[tuple[str, 
         results.append(f"{label} → {'allow' if decision.allowed else decision.rule}")
     checks.append(_check("审核读黑名单生效（含规范化）", blacklist_ok, "；".join(results)))
 
-    # 主库与审核库必须成对：主库被挪走/重建后，审核库里那些 thread 就是 stale，不能拿来复用（NF-1）
+    # 两库必须成对（双向，NF-1 / NF-6）：
+    # stale = 审核库有、主库没有；missing = 主库台账有、审核库没有
     try:
-        stale = checkpointer.audit_stale_threads(state_dir)
-        checks.append(_check(
-            "审核库与主库一致（stale）",
-            not stale,
-            "无 stale 审核 thread" if not stale
-            else f"{len(stale)} 个审核 thread 在主库找不到对应 run（首个：{stale[0]}）；"
-                 f"两库要一起备份/重建，复跑时这些旧结论会被作废重审",
-        ))
+        store = checkpointer.open_store(state_dir)
+        try:
+            main_values = checkpointer.all_main_values(store.saver)
+        finally:
+            store.close()
+        report = checkpointer.audit_consistency(state_dir, main_values)
+        stale, missing = report["stale"], report["missing"]
+        if not stale and not missing:
+            detail = "双向一致（无 stale、无缺失）"
+        else:
+            parts = []
+            if stale:
+                parts.append(f"{len(stale)} 个审核 thread 在主库找不到对应 run（首个 {stale[0]}）")
+            if missing:
+                parts.append(
+                    f"{len(missing)} 条台账找不到审核存档（首个 {missing[0]}）→ 需要重审，"
+                    f"不能当成已审过"
+                )
+            detail = "；".join(parts) + "。两库要一起备份/重建"
+        checks.append(_check("审核库与主库一致（双向）", not stale and not missing, detail))
     except checkpointer.CheckpointError as exc:  # pragma: no cover
-        checks.append(_check("审核库与主库一致（stale）", None, str(exc).splitlines()[0]))
+        checks.append(_check("审核库与主库一致（双向）", None, str(exc).splitlines()[0]))
 
     checks.append(_check_script(args))
 
@@ -647,7 +660,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         return EXIT_USAGE
 
     try:
-        thread_id = runner.resolve_run_thread(ctx.state_dir, ctx.project_name, bool(args.new_run))
+        thread_id = runner.resolve_run_thread(
+            ctx.state_dir, ctx.project_name, bool(args.new_run), ctx.project_root
+        )
     except checkpointer.CheckpointError as exc:
         print(f"[run] {exc}", file=sys.stderr)
         return EXIT_FAIL
@@ -727,6 +742,8 @@ def _print_status(data: dict) -> None:
                   f"audit_round={row.get('audit_round', 0)} last_verdict={row.get('last_verdict') or '—'}")
     else:
         print("阶段：（计划还没出来）")
+    if data.get("audit_state") == "missing":
+        print("审核存档：缺失（主库台账有记录、审核库找不到 thread）→ 需要重审")
     if data["report_paths"]:
         print("报告路径：")
         for kind, path in data["report_paths"].items():
@@ -737,7 +754,7 @@ def _print_status(data: dict) -> None:
     print(f"审核：{data.get('audit_runs', 0)} 轮台账｜终审结论：{data.get('final_verdict') or '—'}"
           f"｜返工次数：{data.get('rework_count', 0)}（family={data.get('rework_family') or '—'}）")
     print(f"审核库：{data.get('audit_db_path', '')}（{data.get('audit_db_size', 0)} 字节，"
-          f"{data.get('audit_threads', 0)} 个 thread）")
+          f"本轮 {data.get('audit_threads', 0)} 个 thread / 全库 {data.get('audit_threads_total', 0)} 个）")
     history = data.get("blocker_history") or []
     if history:
         print("历史 blocker（已 resolved，不计入退出码）：")
@@ -918,12 +935,23 @@ def cmd_audit_show(args: argparse.Namespace, *, replay: bool = False) -> int:
         return EXIT_USAGE
 
     root = (state.get("project") or {}).get("root") or ""
+    exit_code = EXIT_OK
     for index, row in enumerate(rows):
         if index:
             print("-" * 60)
         values = checkpointer.peek_audit_values(state_dir, str(row.get("thread_id", "")))
         print(f"审核：{row.get('family')}｜阶段 {row.get('stage_id') or '（全部）'}｜第 {row.get('round')} 轮")
         print(f"thread_id：{row.get('thread_id')}")
+        if not values:
+            # NF-6：审核库没这条存档时，绝不打印"通过 / findings（无）"，必须说清缺失
+            print("结论：（审核存档缺失，需重审）")
+            print("findings：（审核存档缺失，无法展示）")
+            print(f"台账里的结论（仅供参考，未被审核库证实）：{row.get('verdict')}")
+            print(f"报告：{row.get('report_path')}（是否有内容见文件本身）")
+            print(f"brief_sha256：{row.get('brief_sha256')}")
+            print(f"checkpoint_id：{row.get('checkpoint_id')}")
+            exit_code = EXIT_FAIL
+            continue
         print(f"结论：{row.get('verdict')}")
         print(f"报告：{row.get('report_path')}")
         print(f"brief_sha256：{row.get('brief_sha256')}")
@@ -949,7 +977,7 @@ def cmd_audit_show(args: argparse.Namespace, *, replay: bool = False) -> int:
                 print(f"  - {item}")
         if replay:
             print("（replay 只读：不改写任何存档、不重跑审核）")
-    return EXIT_OK
+    return exit_code
 
 
 def cmd_audit_replay(args: argparse.Namespace) -> int:

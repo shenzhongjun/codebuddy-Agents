@@ -11,9 +11,33 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from ..policy import paths as path_policy
+
+
+def _archive_previous_reports(ctx: Any) -> dict[str, str]:
+    """第 2 轮起：把上一轮留在 reports/ 根下的收工报告移进 archive/run<prev>/（NF-7）。
+
+    不删、不改内容，只换位置——这样 `reports/工作报告.md` 永远只代表"当前 run 的报告"，
+    status 也不会把上一轮的"已完成"当成本轮结果。
+    """
+    run_no = int(getattr(ctx, "run_no", 1) or 1)
+    if run_no <= 1:
+        return {}
+    root = Path(ctx.project_root)
+    prev = run_no - 1
+    moved: dict[str, str] = {}
+    for name in ("工作报告.md", "工作报告-未完成.md"):
+        src = root / "reports" / name
+        if not src.is_file():
+            continue
+        dst = root / "reports" / "archive" / f"run{prev}" / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.replace(dst)
+        moved[f"归档:{name}"] = str(dst.relative_to(root)).replace("\\", "/")
+    return moved
 
 
 def on_run_start(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
@@ -24,6 +48,7 @@ def on_run_start(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     }
     path_policy.ensure_layout(ctx.project_root)
     ctx.warm_bundles()
+    archived = _archive_previous_reports(ctx)
 
     run = {
         "run_id": f"{ctx.project_name}@{ctx.fake_now or 'na'}",
@@ -39,5 +64,6 @@ def on_run_start(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "provenance": ctx.provenance(),
         "stage_runtime": {"stage_id": "", "round": 0, "status": "running", "blockers": []},
         "blockers": [],
-        "report_paths": {},
+        "audit_state": "",
+        "report_paths": dict(archived),
     }

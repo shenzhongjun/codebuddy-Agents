@@ -26,7 +26,7 @@ from pathlib import Path
 WRITE_DIRS = ("reports", "supervisor", "workspace")
 READONLY_HINT = "inputs/"
 
-STAGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+STAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 REPORT_DONE = "reports/工作报告.md"
 REPORT_BLOCKED = "reports/工作报告-未完成.md"
@@ -47,7 +47,7 @@ def project_root(path: str | Path) -> Path:
 
 def check_stage_id(stage_id: str) -> str:
     if not STAGE_ID_RE.match(stage_id or ""):
-        raise JailError(f"stage_id 不合法：{stage_id!r}（只允许小写字母数字下划线短横，最多 32 字符）")
+        raise JailError(f"stage_id 不合法：{stage_id!r}（只允许字母数字下划线短横，最多 32 字符，如 stage-1）")
     return stage_id
 
 
@@ -101,13 +101,29 @@ def stage_report_path(stage_id: str, round_no: int = 1, run_no: int = 1) -> str:
     return f"reports/{stage_id}_r{int(round_no)}{suffix}.md"
 
 
+STAGE_REPORT_RE = re.compile(
+    r"^reports/(?P<stem>[A-Za-z0-9_-]+?)(?P<round>_r\d+)?(?P<run>__run\d+)?\.md$"
+)
+
+
 def resolve_run_path(path: str, run_no: int = 1) -> str:
-    """把计划里的首发路径映射到"当前 run 实际会写的名字"（第 2 轮起加 `__run<n>`）。"""
-    if int(run_no or 1) == 1:
-        return path
-    match = re.match(r"^reports/(?P<stem>[A-Za-z0-9_]+?)(?P<round>_r\d+)?\.md$", str(path))
+    """把计划里的首发路径映射到"当前 run 实际会写的名字"。
+
+    覆盖四种组合（NF-3）：
+    - 首发：`reports/<stage>.md`（run1 保持原样）
+    - 返工：`reports/<stage>_r<n>.md`
+    - run2：`reports/<stage>__run2.md`
+    - 返工 + run2：`reports/<stage>_r<n>__run2.md`
+    已经带 `__run<n>` 的原样返回，不会重复加后缀；不是 `reports/*.md` 的原样返回。
+    """
+    text = str(path or "")
+    match = STAGE_REPORT_RE.match(text)
     if not match:
-        return path
+        return text
+    if match.group("run"):
+        return text
+    if int(run_no or 1) == 1:
+        return text
     return f"reports/{match.group('stem')}{match.group('round') or ''}{_run_suffix(run_no)}.md"
 
 
@@ -144,13 +160,23 @@ def done_report_path(run_no: int = 1) -> str:
     return f"reports/工作报告{_run_suffix(run_no)}.md"
 
 
-def dispatch_path(stage_id: str, round_no: int = 1) -> str:
+def dispatch_path(stage_id: str, round_no: int = 1, run_no: int = 1) -> str:
     check_stage_id(stage_id)
+    suffix = _run_suffix(run_no)
     if round_no <= 1:
-        return f"supervisor/派活-{stage_id}.md"
+        return f"supervisor/派活-{stage_id}{suffix}.md"
     if round_no < 1 or round_no > 9:
         raise JailError(f"round 超出范围：{round_no}")
-    return f"supervisor/派活-{stage_id}-r{round_no}.md"
+    return f"supervisor/派活-{stage_id}-r{round_no}{suffix}.md"
+
+
+def requirement_doc_path(run_no: int = 1) -> str:
+    """需求表：首轮 `supervisor/需求表.md`，第 2 轮起 `supervisor/需求表__run2.md`（不覆盖上一轮）。"""
+    return f"supervisor/需求表{_run_suffix(run_no)}.md"
+
+
+def plan_doc_path(run_no: int = 1) -> str:
+    return f"supervisor/计划书{_run_suffix(run_no)}.md"
 
 
 def shell_log_path(digest: str) -> str:

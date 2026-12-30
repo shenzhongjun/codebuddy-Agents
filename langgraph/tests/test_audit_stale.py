@@ -133,8 +133,9 @@ class StaleAuditCase(unittest.TestCase):
             self.assertEqual(len(stale), 4, f"主库挪走后审核库里 4 个 thread 都是 stale：{stale}")
 
             code_doc, out, _err = H.run_cli(["doctor"])
-        self.assertNotEqual(code_doc, 0, "doctor 发现 stale 审核 thread 要明确报错")
-        self.assertIn("stale", out)
+        self.assertNotEqual(code_doc, 0, "doctor 发现两库不一致要明确报错")
+        self.assertIn("一致（双向）", out)
+        self.assertIn("找不到对应 run", out)
 
 
 if __name__ == "__main__":

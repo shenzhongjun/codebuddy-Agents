@@ -158,7 +158,7 @@ class AuditIdempotentCase(unittest.TestCase):
         self.assertFalse(
             {item["thread_id"] for item in first_state["audit_runs"]} & {item["thread_id"] for item in runs}
         )
-        self.assertTrue((proj / "reports" / "工作报告.md").is_file())
+        self.assertTrue((proj / "reports" / "工作报告__run2.md").is_file())
 
 
     def test_blocked_second_run_keeps_first_run_artifacts(self) -> None:
@@ -187,11 +187,13 @@ class AuditIdempotentCase(unittest.TestCase):
             self.assertEqual(code2, 1, f"第二轮（终审升级）必须阻断：{err2}")
             status = H.run_cli(["status", "--project", "demo"])
 
-        # run1 的产物原样（字节级）
+        # run1 的产物原样（字节级）：收工报告被归档到 reports/archive/run1/，内容不变
         self.assertEqual((reports / "审核1-stage1-r1.md").read_bytes(), first_audit,
                          "run2 不许覆盖 run1 的审核报告")
-        self.assertEqual((reports / "工作报告.md").read_bytes(), first_done,
-                         "run2 不许覆盖 run1 的收工报告")
+        self.assertEqual((reports / "archive" / "run1" / "工作报告.md").read_bytes(), first_done,
+                         "run2 不许改 run1 的收工报告（只允许归档换位置）")
+        self.assertFalse((reports / "工作报告.md").is_file(),
+                         "run2 启动时要把上一轮的完成报告归档走")
         self.assertEqual(first_paths["audit:step:stage1:r1"], "reports/审核1-stage1-r1.md")
         self.assertEqual(first_paths["工作报告"], "reports/工作报告.md")
         # NF-2 边界：执行体阶段报告也按 run 分家，run1 那份一个字节都不许动

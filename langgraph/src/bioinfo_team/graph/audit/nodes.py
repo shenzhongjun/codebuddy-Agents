@@ -455,7 +455,9 @@ def write_audit_report(state: dict[str, Any], cfg: AuditContext) -> dict[str, An
         text,
         produced_by=f"audit-{cfg.family}",
         kind="报告",
-        force=bool(getattr(cfg.ctx, "force", False)),
+        # 审核报告是框架自己预分配的名字，同一轮重审（比如审核库被删后补审）就该覆盖自己那份；
+        # 跨 run 不会撞名（路径已带 __run<n> 后缀）
+        force=True,
     )
     return {"report_path": cfg.report_path, "artifact": artifact, "report_skipped": bool(skipped)}
 
@@ -714,8 +716,18 @@ def audit_step_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         brief_sha = brief_mod.sha256_of(brief_mod.normalize(brief, root=ctx.project_root))
     except brief_mod.BriefError as exc:
         return _failure_update(AuditFailure("step", stage_id, round_no, f"BriefError: {exc}"))
-    if _find_run(state, "step", stage_id, round_no, run_id, brief_sha):
-        return {}
+    ledger = _find_run(state, "step", stage_id, round_no, run_id, brief_sha)
+    reaudit = False
+    if ledger:
+        if checkpointer.audit_thread_present(ctx.state_dir, str(ledger.get("thread_id", ""))):
+            return {}
+        # 台账说有，审核库里没有（审核库被删/挪走）→ 不许跳过，必须重审（NF-6）
+        reaudit = True
+        sys.stderr.write(
+            f"[audit] 台账有 {stage_id} r{round_no} 的审核记录，但审核库里找不到 thread "
+            f"{ledger.get('thread_id')} → 重审（audit_state=missing）\n"
+        )
+        sys.stderr.flush()
 
     try:
         result = run_audit("step", brief, ctx=ctx, stage_id=stage_id, round_no=round_no)
@@ -723,6 +735,7 @@ def audit_step_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         return _failure_update(exc)
 
     update = _base_update(state, result)
+    update["audit_state"] = "reaudited" if reaudit else "ok"
     verdict = result["verdict"]
     if verdict in verdict_mod.PASS_VERDICTS:
         update["stage_runtime"] = {
@@ -793,8 +806,17 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         brief_sha = brief_mod.sha256_of(brief_mod.normalize(final_brief, root=ctx.project_root))
     except brief_mod.BriefError as exc:
         return _failure_update(AuditFailure("final", last_stage, round_no, f"BriefError: {exc}"))
-    if _find_run(state, "final", last_stage, round_no, run_id, brief_sha):
-        return {}
+    ledger = _find_run(state, "final", last_stage, round_no, run_id, brief_sha)
+    reaudit = False
+    if ledger:
+        if checkpointer.audit_thread_present(ctx.state_dir, str(ledger.get("thread_id", ""))):
+            return {}
+        reaudit = True
+        sys.stderr.write(
+            f"[audit] 台账有终审 r{round_no} 的记录，但审核库里找不到 thread "
+            f"{ledger.get('thread_id')} → 重审（audit_state=missing）\n"
+        )
+        sys.stderr.flush()
 
     expected: list[str] = []
     run_no = int(getattr(ctx, "run_no", 1) or 1)
@@ -830,6 +852,7 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         return _failure_update(exc)
 
     update = _base_update(state, result)
+    update["audit_state"] = "reaudited" if reaudit else "ok"
     update["final_audit"] = {
         "receipt_check": dict(result["receipt_check"]),
         "deliverable_diff": {

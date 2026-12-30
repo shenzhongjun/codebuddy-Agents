@@ -330,6 +330,8 @@ class ProjectState(TypedDict, total=False):
     # 已解决的 blocker 记录（{code,resolved,resolved_at,resolved_reason}）；旧存档没有这个键
     blocker_history: list[dict[str, Any]]
     report_paths: dict[str, str]
+    # 审核库与主库台账的一致性标记：ok / missing（台账有、审核库没有）/ reaudited（已重审补回）
+    audit_state: str
     # v3：审核台账（只追加）、当前返工口径（覆盖写）、返工历史（只追加）、终审结论（首次填）
     audit_runs: Annotated[list[AuditRun], merge_audit_runs]
     rework: Rework

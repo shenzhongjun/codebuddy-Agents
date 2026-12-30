@@ -253,3 +253,90 @@ P1 的回归调整（只是断言跟着新行为走，功能没退化）：
 | `checkpointer` | 新增 `run_no_of` / `drop_audit_thread` / `audit_stale_threads`；`find_thread` 改为取最新一轮 |
 | `status` | 多一列 `run_no`，首行显示 `（run n）` |
 | 新夹具 | `audit_final_escalate.toml`（M-3）、`audit_final_escalate3.toml`（NF-2） |
+
+## 9. 整改三（终局复验"不通过"后的 NF-3 / NF-6 / NF-5 / NF-7 + 两个附带项）
+
+复验结论：不通过。六项全部改完，`Ran 159 tests ... OK`（整改三前 150，新增 9 个）。
+仍然全程 `provider=mock`，0 次真模型调用。
+
+### NF-3 阶段 ID 与 run 路径解析不一致（高）—— 已修
+
+- `policy/paths.py`：`STAGE_ID_RE` 放宽为 `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`，`stage-1` 合法；
+  `stage_report_path` / `audit_step_report_path` / `dispatch_path` / `resolve_run_path` 全部同一口径。
+- `resolve_run_path` 现在覆盖四种组合，并且**不会重复加后缀**：
+  `reports/stage-1.md` → `reports/stage-1__run2.md`；
+  `reports/stage-1_r2.md` → `reports/stage-1_r2__run2.md`；
+  已带 `__run2` 的原样返回；非 `reports/*.md` 原样返回。
+- 终审 diff 的期望集按当前 run 解析（`audit_final_node` 里逐条 `resolve_run_path`），
+  所以删掉 run1 的报告后不会误判缺件。
+- 证据：`test_p2_final_fixes.py::StageIdCase`
+  （`test_stage_id_with_dash_is_legal`、`test_resolve_run_path_four_combinations`、
+  `test_dash_stage_run2_without_run1_files_not_missing`——删掉 run1 的
+  `stage-1.md`/`审核1-stage-1-r1.md`/`审核2-r1.md`/`工作报告.md` 后跑 run2，
+  `final_audit.deliverable_diff.missing == []`）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_p2_final_fixes.StageIdCase -v`
+
+### NF-6 只删/挪审核库造成反向漏检（高）—— 已修
+
+- `checkpointer` 新增 `audit_thread_present` / `audit_threads_for` / `audit_consistency`（**双向**）：
+  `stale` = 审核库有、主库没有；`missing` = 主库 `audit_runs` 有、审核库没有。
+- `_find_run` 不再只看台账：台账命中但审核库里没有那条 thread → 打印明确提示并**重审**，
+  更新里带 `audit_state="reaudited"`；主 state 新增 `audit_state` 通道（`ok` / `missing` / `reaudited`）。
+- `status`：台账 thread 缺档时显示「审核存档：缺失（主库台账有记录、审核库找不到 thread）→ 需要重审」。
+- `audit show`：存档缺失时**不再**打印「通过」「findings（无）」，改为「（审核存档缺失，需重审）」并**非零退出**。
+- `doctor`：原来的单向检查换成「审核库与主库一致（双向）」，缺档即 FAIL（实测输出
+  `PASS 双向一致（无 stale、无缺失）`）。
+- `_recovery_hint`：补了一段，说明只挪/只删审核库会让台账指向空、必须两库一起处理或重审。
+- 证据：`test_p2_final_fixes.py::AuditLedgerMissingCase`
+  （`test_deleted_audit_db_is_reported_and_reaudited`：挪走审核库后 status 显示缺失、`audit show` 非零且不含
+  「findings（无）」、doctor 非零且提示"找不到审核存档"；
+  `test_ledger_without_audit_thread_forces_reaudit`：节点级验证 `audit_state=reaudited` 且重写台账）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_p2_final_fixes.AuditLedgerMissingCase -v`
+
+### NF-5 v2/v3 旧存档没有 run.instance（中）—— 已修
+
+- `runner.execute()`：读档时若 `run.instance` 为空 → 生成一次并 **`graph.update_state` 立即写回**，
+  之后的 resume 都复用同一个；不会每次生成新令牌（否则审核每次都会判 stale 并重审）。
+- 证据：`test_p2_final_fixes.py::InstanceMigrationCase::test_missing_instance_is_migrated_once`
+  （子进程崩溃注入 → 手工抹掉 `run.instance` → resume 补齐并落盘 → 再 resume 值不变 → doctor 仍
+  `双向一致（无 stale、无缺失）`）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_p2_final_fixes.InstanceMigrationCase -v`
+
+### NF-7 主库重建后 run 序号回 1、残留"已完成"（中）—— 已修
+
+- `runner.resolve_run_thread` 的序号来源从"只看线程"扩成 `max(线程, 磁盘 __run<N> 产物)`：
+  主库被删但 `reports/*__run2.md` 还在时，下一轮是 run3（thread `proj:<名>#2`），绝不回到 run1。
+- 新 run 启动（`on_run_start`）时，上一轮留在 `reports/` 根下的 `工作报告.md` / `工作报告-未完成.md`
+  归档到 `reports/archive/run<prev>/`（只换位置、不改内容），因此 `reports/工作报告.md` 永远只代表当前 run；
+  `status` 首行显示 run 号，读到的是本轮自己的报告。
+- 证据：`test_p2_final_fixes.py::RunNumberingCase::test_deleted_main_db_continues_run_numbering`
+  （run1 → run2 → 删主库重跑：`thread_id=proj:demo#2`、status `run 3`、
+  `reports/archive/run1/工作报告.md` 与 run1 内容字节级一致、`工作报告__run3.md` 生成）。
+- 复现：`PYTHONPATH=src python -m unittest tests.test_p2_final_fixes.RunNumberingCase -v`
+
+### 附带项 1：supervisor 三件套也按 run 隔离 —— 已修
+
+- `supervisor/需求表.md`、`计划书.md`、`派活-<stage>.md` 第 2 轮起写 `__run<N>` 版本
+  （`path_policy.requirement_doc_path` / `plan_doc_path` / `dispatch_path(..., run_no)`），
+  所以 `--new-run --force` 不再覆盖上一轮的派活文档，也不再触发 `ReportConflict`。
+- 证据：`test_p2_final_fixes.py::SupervisorDocIsolationCase::test_supervisor_docs_are_run_scoped`。
+
+### 附带项 2：`status.audit_threads` 改为本轮计数 —— 已修
+
+- `status` 的 `audit_threads` 只数 `<本 thread>::` 前缀；另给 `audit_threads_total` 表示全库。
+  输出形如「本轮 4 个 thread / 全库 8 个」。
+- 证据：`test_p2_final_fixes.py::SupervisorDocIsolationCase::test_status_audit_threads_is_per_run`。
+
+### 整改三的接口变化（补记）
+
+| 变化 | 说明 |
+| --- | --- |
+| `STAGE_ID_RE` | 允许大写与短横（`stage-1`） |
+| `path_policy.resolve_run_path` | 支持首发 / `_r<n>` / `__run<n>` / `_r<n>__run<n>` 四种，且不重复加后缀 |
+| `path_policy` | 新增 `requirement_doc_path` / `plan_doc_path`；`dispatch_path` 加 `run_no` |
+| `ProjectState.audit_state` | 新增通道：`ok` / `missing` / `reaudited` |
+| `checkpointer` | 新增 `audit_thread_present` / `audit_threads_for` / `audit_consistency` / `all_main_values` / `artifact_run_max` |
+| `status` | 新增 `audit_state`、`audit_threads_total`；`audit_threads` 改为本轮计数 |
+| `audit show` | 存档缺失时非零退出并显式说明 |
+| 行为 | 新 run 启动时把上一轮的收工报告归档进 `reports/archive/run<prev>/` |
+| 新夹具 | `audit_stage_dash.toml`（NF-3，`stage-1`） |

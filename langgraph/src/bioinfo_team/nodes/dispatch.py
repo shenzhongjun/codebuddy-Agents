@@ -59,7 +59,7 @@ def dispatch(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     ctx.current_round = round_no
 
     brief = projection.audit_brief(state)
-    rel_path = path_policy.dispatch_path(stage_id, round_no)
+    rel_path = path_policy.dispatch_path(stage_id, round_no, int(getattr(ctx, "run_no", 1) or 1))
     artifact, _skipped = reports.write_text(
         ctx.project_root,
         rel_path,

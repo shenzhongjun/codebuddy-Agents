@@ -308,6 +308,12 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
         config = _config(thread_id)
         snapshot = graph.get_state(config)
         has_state = bool(snapshot.values)
+        # NF-5：v2/v3 旧存档没有 run.instance —— 生成一次并**立即写回**，后续 resume 复用同一个
+        run_info = dict((snapshot.values or {}).get("run") or {})
+        if has_state and not str(run_info.get("instance", "") or ""):
+            migrated = uuid.uuid4().hex[:16]
+            graph.update_state(config, {"run": {**run_info, "instance": migrated}})
+            snapshot = graph.get_state(config)
         finished = is_finished(dict(snapshot.values or {}))
 
         if resume:
@@ -374,14 +380,29 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
         store.close()
 
 
-def resolve_run_thread(state_dir: str | Path, project_name: str, new_run: bool) -> str:
-    """新跑时的 thread_id：默认 `proj:<名>`；`--new-run` 时按已有存档推 `#n`。"""
-    if not new_run:
-        return checkpointer.main_thread_id(project_name)
+def resolve_run_thread(
+    state_dir: str | Path, project_name: str, new_run: bool, project_root: str | Path | None = None
+) -> str:
+    """新跑时的 thread_id；run 序号按"存档 + 磁盘上已有 `__run<N>` 产物 + 台账"取 max（NF-7）。
+
+    - 没有 `--new-run` 且首轮存档在 → 沿用 `proj:<名>`（P1 行为不变）；
+    - 首轮存档不在（主库被删）但磁盘上已有 `__run<N>` 产物 → 接着 max+1，绝不回到 run1 覆盖旧证据；
+    - `--new-run` → 一律 max+1。
+    """
+    base = checkpointer.main_thread_id(project_name)
+    artifact_max = checkpointer.artifact_run_max(project_root) if project_root else 0
     store = checkpointer.open_store(state_dir)
     try:
-        next_no = checkpointer.next_run_no(checkpointer.list_threads(store.saver), project_name)
-        return checkpointer.run_thread_id(project_name, next_no)
+        threads = checkpointer.list_threads(store.saver)
+        has_base = base in threads
+        thread_max = checkpointer.next_run_no(threads, project_name) - 1
+        if not new_run and has_base:
+            return base
+        if not has_base and thread_max == 0 and artifact_max == 0:
+            return base
+        # 线程名里的 `#n` 对应 run_no = n+1，磁盘产物后缀是 `__run<run_no>`
+        suffix = max(thread_max + 1, artifact_max)
+        return checkpointer.run_thread_id(project_name, suffix)
     finally:
         store.close()
 
@@ -469,6 +490,15 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
 
     rework = values.get("rework") or {}
     final_runs = [item for item in runs if str(item.get("family")) == "final"]
+    # NF-6：主库台账说要审过，审核库里必须真有那几个 thread，否则标 missing 而不是假装正常
+    audit_state = str(values.get("audit_state", "") or "")
+    missing_threads = [
+        str(item.get("thread_id", ""))
+        for item in runs
+        if item.get("thread_id") and not checkpointer.audit_thread_present(state_dir, str(item.get("thread_id")))
+    ]
+    if missing_threads:
+        audit_state = "missing"
     return {
         "thread_id": thread_id,
         "run_no": checkpointer.run_no_of(thread_id),
@@ -490,7 +520,10 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
         "blocked": is_blocked(values) if values else False,
         # P2：审核视图（只给证据，不给"审核通过"这类结论）
         "audit_runs": len(runs),
-        "audit_threads": int(audit_db.get("threads", 0)),
+        # 本轮计数（NF-6 附带）：只看 `<本 thread>::` 前缀，不把别的 run 的审核算进来
+        "audit_threads": len(checkpointer.audit_threads_for(state_dir, thread_id)),
+        "audit_threads_total": int(audit_db.get("threads", 0)),
+        "audit_state": audit_state,
         "audit_db_path": audit_db.get("path", ""),
         "audit_db_size": int(audit_db.get("size", 0)),
         "final_verdict": str((values.get("final_audit") or {}).get("verdict", "") or (final_runs[-1].get("verdict") if final_runs else "")),

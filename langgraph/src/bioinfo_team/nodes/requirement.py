@@ -80,7 +80,7 @@ def requirement_parse(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         retries=ctx.json_retries,
     )
     requirement = _normalize(data)
-    rel_path = path_policy.REQUIREMENT_DOC
+    rel_path = path_policy.requirement_doc_path(int(getattr(ctx, "run_no", 1) or 1))
     artifact, _skipped = reports.write_text(
         ctx.project_root,
         rel_path,

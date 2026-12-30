@@ -54,7 +54,10 @@ def _recovery_hint(path: Path, reason: str) -> str:
     return (
         f"存档打不开：{path}（{reason}）。不会自动删库，请按两步处理：\n"
         f"  1) 备份：mv {path} {path}.bak\n"
-        f"  2) 重建：重跑 `bioinfo-team run ...`（会自动建新库）"
+        f"  2) 重建：重跑 `bioinfo-team run ...`（会自动建新库）\n"
+        f"注意两个库要一起处理：主库 checkpoints.sqlite 里的 audit_runs 台账要求审核库里\n"
+        f"有同名 thread（`<主库 thread>::step:<stage>::r<n>`）。只挪/只删审核库会让台账指向空，\n"
+        f"status/doctor 会报 audit_state=missing，此时重跑会重审，不会复用旧结论。"
     )
 
 
@@ -242,6 +245,68 @@ def audit_stale_threads(state_dir: str | Path) -> list[str]:
         elif run_id and run_id not in live_threads:
             stale.append(item["thread_id"])
     return sorted(set(stale))
+
+
+def audit_thread_present(state_dir: str | Path, thread_id: str) -> bool:
+    """审核库里有没有这个 thread 的存档（NF-6：台账说有，库里也必须真有）。"""
+    return thread_id in set(list_audit_threads(state_dir))
+
+
+def audit_threads_for(state_dir: str | Path, main_thread: str) -> list[str]:
+    """只属于本轮（`<主库 thread>::` 前缀）的审核 thread —— status 里的计数按它算。"""
+    prefix = f"{main_thread}{AUDIT_THREAD_SEP}"
+    return [item for item in list_audit_threads(state_dir) if item.startswith(prefix)]
+
+
+def audit_consistency(
+    state_dir: str | Path, main_values: list[dict[str, Any]] | None = None
+) -> dict[str, list[str]]:
+    """两库一致性双向检查（NF-6）。
+
+    - `stale`：审核库里有 thread，但主库找不到对应 run（主库被挪走/重建）；
+    - `missing`：主库台账 `audit_runs` 说要审过，但审核库里没有那条 thread（审核库被删/挪走）。
+    """
+    existing = set(list_audit_threads(state_dir))
+    missing: list[str] = []
+    for values in main_values or []:
+        for item in values.get("audit_runs") or []:
+            thread = str(item.get("thread_id", "") or "")
+            if thread and thread not in existing and thread not in missing:
+                missing.append(thread)
+    return {"stale": audit_stale_threads(state_dir), "missing": missing}
+
+
+def all_main_values(saver: Any) -> list[dict[str, Any]]:
+    """主库每个 thread 的最新一份状态（两库一致性检查用，只读）。"""
+    out: list[dict[str, Any]] = []
+    for thread in list_threads(saver):
+        config = {"configurable": {"thread_id": thread}}
+        try:
+            items = list(saver.list(config))
+        except Exception:  # pragma: no cover
+            continue
+        if items:
+            out.append(dict((getattr(items[0], "checkpoint", {}) or {}).get("channel_values") or {}))
+    return out
+
+
+ARTIFACT_RUN_RE = re.compile(r"__run(?P<no>\d+)\.(?:md|json|tsv|log)$")
+
+
+def artifact_run_max(project_root: str | Path) -> int:
+    """磁盘上已有产物的最大 run 号（主库被删时靠它续号，NF-7）。"""
+    root = Path(project_root).expanduser()
+    highest = 0
+    for base in (root / "reports", root / "supervisor", root / "workspace" / "audit_briefs"):
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*"):
+            if not path.is_file():
+                continue
+            match = ARTIFACT_RUN_RE.search(path.name)
+            if match:
+                highest = max(highest, int(match.group("no")))
+    return highest
 
 
 def list_threads(saver: Any) -> list[str]:
