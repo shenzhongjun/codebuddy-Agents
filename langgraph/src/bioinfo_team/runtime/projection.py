@@ -153,31 +153,73 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
     }
 
 
+def _stage_rows(state: ProjectState) -> list[dict[str, Any]]:
+    """每个阶段按**它自己的**审核台账与交接记录填状态。
+
+    原来的写法只读 `stage_runtime`（只存最后/当前一个阶段），多阶段时会拿最后阶段的
+    状态去填所有阶段——m0-07 的报告里 stage1 就因此被误标。这里改成逐阶段取记录。
+    """
+    plan = state.get("plan") or {}
+    runtime = state.get("stage_runtime") or {}
+    checks = state.get("handoff_checks") or []
+    runs = state.get("audit_runs") or []
+    rows: list[dict[str, Any]] = []
+    for stage in plan.get("stages") or []:
+        stage_id = stage.get("stage_id", "")
+        stage_runs = [item for item in runs if str(item.get("stage_id")) == stage_id]
+        latest = next((item for item in reversed(checks) if item.get("stage_id") == stage_id), None)
+        audited = any(
+            item.get("family") == "step" and str(item.get("verdict")) in ("通过", "偏差")
+            for item in stage_runs
+        )
+        if stage_id == runtime.get("stage_id"):
+            status, round_no = str(runtime.get("status", "")), int(runtime.get("round", 0) or 0)
+        elif latest and latest.get("ok"):
+            status, round_no = ("audited" if audited else "done"), int(latest.get("round", 0) or 0)
+        else:
+            status, round_no = "pending", 0
+        rows.append({
+            "stage_id": stage_id,
+            "name": stage.get("name", ""),
+            "status": status,
+            "round": round_no,
+            "last_verdict": str(stage_runs[-1].get("verdict", "")) if stage_runs else "",
+        })
+    return rows
+
+
 def report_view(state: ProjectState, pending_questions: list[str] | None = None) -> dict[str, Any]:
-    """收工报告节点的最小视图：计划摘要 + 产物清单 + 待确认项 + 报告骨架。
+    """收工报告节点的最小视图：计划摘要 + 审核结论 + 产物清单 + 待确认项 + 报告骨架。
 
     只给"写小结"用，故意不带命令明细、需求全文与手册正文（P1.6 超时教训）。
     """
     project = state.get("project") or {}
-    plan = state.get("plan") or {}
-    runtime = dict(state.get("stage_runtime") or {})
-    stages = []
-    for stage in plan.get("stages") or []:
-        stage_id = stage.get("stage_id", "")
-        same = runtime.get("stage_id") == stage_id
-        stages.append({
-            "stage_id": stage_id,
-            "name": stage.get("name", ""),
-            "status": runtime.get("status", "") if same else "",
-            "round": runtime.get("round", 0) if same else 0,
-        })
+    runs = state.get("audit_runs") or []
+    final_runs = [item for item in runs if str(item.get("family")) == "final"]
+    final_audit = state.get("final_audit") or {}
     return {
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
-        "plan_summary": stages,
+        "plan_summary": _stage_rows(state),
+        "final_verdict": str(final_audit.get("verdict", "") or (final_runs[-1].get("verdict", "") if final_runs else "")),
+        "final_audit_report": str(final_runs[-1].get("report_path", "")) if final_runs else "",
+        "audit_rounds": [
+            {
+                "family": str(item.get("family", "")),
+                "stage_id": str(item.get("stage_id", "")),
+                "round": int(item.get("round", 0) or 0),
+                "verdict": str(item.get("verdict", "")),
+            }
+            for item in runs
+        ],
         "artifact_paths": [item["path"] for item in (state.get("artifacts") or [])],
         "pending_questions": list(pending_questions or []),
         "report_skeleton": ["小结", "阶段", "产物", "执行过的命令", "需求口径", "待用户确认"],
+        "summary_rules": [
+            "终审结论与逐步审核结论已在本视图中（final_verdict / audit_rounds），直接据实陈述，不要再复述审核过程。",
+            "只输出约 300 字的正式小结正文（连续段落，不要标题、不要表格、不要 YAML）。",
+            "禁止输出思考过程、禁止调用或伪造任何工具（不要写 TaskCreate、tool_call、<tool_call>、代码围栏里的调用示例）。",
+        ],
     }
 
 

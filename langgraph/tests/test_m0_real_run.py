@@ -343,10 +343,12 @@ class TokenLedgerCase(unittest.TestCase):
         body = json.dumps(model._payload(request), ensure_ascii=False).encode("utf-8")
         expected = max(1, len(body) // 2)
         with mock.patch("urllib.request.urlopen", boom):
-            with self.assertRaises(ModelError):
-                model.chat(request)
-        self.assertEqual(token_ledger.spent(), expected)
-        self.assertEqual(model._run_tokens, expected)
+            with mock.patch("bioinfo_team.models.openai_compat.time.sleep"):
+                with self.assertRaises(ModelError):
+                    model.chat(request)
+        # 超时是传输层错误，按批准策略最多重试 1 次 → 两次失败各记一次 prompt 估算
+        self.assertEqual(token_ledger.spent(), expected * 2)
+        self.assertEqual(model._run_tokens, expected * 2)
 
     def test_corrupt_ledger_refuses_instead_of_resetting(self) -> None:
         self.ledger.write_text("{ 这不是 JSON", encoding="utf-8")

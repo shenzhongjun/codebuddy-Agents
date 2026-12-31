@@ -13,12 +13,20 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from .base import ChatModel, ChatRequest, ChatResponse, ModelConfigError, ModelError
+from .base import (
+    ChatModel,
+    ChatRequest,
+    ChatResponse,
+    ModelConfigError,
+    ModelError,
+    TransientModelError,
+)
 from . import token_ledger
 
 REQUIRED_FIELDS = ("provider", "model", "base_url", "api_key")
@@ -28,6 +36,7 @@ ERROR_BODY_CHARS = 300
 ENV_BUDGET = "BIOINFO_TEAM_LLM_BUDGET"
 DEFAULT_BUDGET = 6
 DEFAULT_MAX_TOKENS = 4000
+RETRY_BACKOFF_S = 5
 
 
 @dataclass
@@ -150,11 +159,36 @@ class OpenAICompatModel(ChatModel):
         return DEFAULT_MAX_TOKENS
 
     def chat(self, request: ChatRequest) -> ChatResponse:
+        """发一次请求；仅对**原生超时/连接错误**重试一次（同一请求最多 2 次尝试）。
+
+        4xx/5xx、JSON 不合规、token 预算类错误一律不重试——那些重试只会重复烧钱或重复撞同一堵墙。
+        """
+        last: TransientModelError | None = None
+        for attempt in (1, 2):
+            if attempt > 1:
+                time.sleep(RETRY_BACKOFF_S)
+            self._ensure_allowed(request)
+            try:
+                return self._post(request)
+            except TransientModelError as exc:
+                last = exc
+                if attempt == 2:
+                    raise
+                continue
+        raise last  # pragma: no cover - 循环只有两种出口
+
+    def _ensure_allowed(self, request: ChatRequest) -> None:
+        """每次尝试（含重试）前的两道闸：调用次数预算 + token 总账预留。"""
         if self.remaining <= 0:
             raise ModelError(
                 f"LLM 调用预算用完（上限 {self.budget} 次，已发 {len(self.calls)} 次）。"
                 f"按约定停下报告，不自动加额度、不自动重试。"
             )
+        body = json.dumps(self._payload(request), ensure_ascii=False).encode("utf-8")
+        prompt_est = max(1, len(body) // 2)
+        token_ledger.check(prompt_est + int(self._max_tokens(request)), self._run_tokens)
+
+    def _post(self, request: ChatRequest) -> ChatResponse:
         started = time.monotonic()
         body = json.dumps(self._payload(request), ensure_ascii=False).encode("utf-8")
         # 发请求前做预算预检：中文 UTF-8 约 3 字节/token，除以 2 属于偏高估（宁保守不少算）。
@@ -184,11 +218,11 @@ class OpenAICompatModel(ChatModel):
         except urllib.error.URLError as exc:
             self._record(request, "network_error", time.monotonic() - started, {}, str(exc.reason))
             self._spend(prompt_est)
-            raise ModelError(f"连不上模型端点 {self.config.base_url}：{exc.reason}") from exc
-        except TimeoutError as exc:
+            raise TransientModelError(f"连不上模型端点 {self.config.base_url}：{exc.reason}") from exc
+        except (TimeoutError, socket.timeout) as exc:
             self._record(request, "timeout", time.monotonic() - started, {}, "timeout")
             self._spend(prompt_est)
-            raise ModelError(f"模型端点超时（{self.timeout}s）：{self.config.base_url}") from exc
+            raise TransientModelError(f"模型端点超时（{self.timeout}s）：{self.config.base_url}") from exc
 
         try:
             data = json.loads(raw.decode("utf-8"))

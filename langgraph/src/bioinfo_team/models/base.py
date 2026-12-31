@@ -26,6 +26,10 @@ class ModelConfigError(ModelError):
     exit_code = 2
 
 
+class TransientModelError(ModelError):
+    """可重试的传输层失败：只用于原生超时与连接错误（4xx/5xx/JSON 不合规都不算）。"""
+
+
 class MockScriptGap(ModelConfigError):
     """mock 剧本缺格：必须说清缺哪一格。"""
 
