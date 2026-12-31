@@ -176,7 +176,7 @@ def evidence_line(name: str, path: str, result: Any) -> str:
     body = result.data.get("content") if isinstance(getattr(result, "data", None), dict) else None
     if name == "fs.read" and body:
         lines = str(body).splitlines()
-        first = lines[0][:40] if lines else ""
+        first = lines[0][:40].replace("\t", "<TAB>") if lines else ""
         if result.data.get("truncated"):
             detail += f"，已读前 {len(lines)} 行（截断），首行={first!r}"
         else:
@@ -204,6 +204,7 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     evidence = list(state.get("evidence") or [])
     blocked = list(state.get("blocked_reads") or [])
     evidence.extend(_deterministic_evidence(cfg, brief, blocked))
+    initial_evidence_len = len(evidence)
 
     specs = [
         {"name": spec.id, "description": spec.description, "params": spec.params}
@@ -234,6 +235,13 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
         if response.raise_kind:
             raise ModelError(f"{response.raise_kind}: {response.raise_detail}")
         if not response.tool_calls:
+            if len(evidence) <= initial_evidence_len and turn < AUDIT_MAX_TURNS:
+                transcript.append({"role": "assistant", "content": response.text or ""})
+                transcript.append({
+                    "role": "user",
+                    "content": "取证提醒：目前只有框架的 stat/list 记录，还没有你的工具实测结果。请调用 fs.read 或 shell.run 实测检查单条目，不要只输出文字说明。",
+                })
+                continue
             break
 
         results_text: list[str] = []
@@ -359,7 +367,8 @@ def audit_verdict(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
         # 清单有缺口就不能算通过：降成"偏差"（P2 不因偏差阻断，但必须写进工作报告）
         verdict = "偏差"
 
-    evidence = verdict_mod.merge_evidence(state.get("evidence") or [], normalized["evidence"])
+    # 报告“依据”只允许真实执行过的工具与框架证据；模型 JSON 里的 evidence 文本可能编造命令，绝不混入。
+    evidence = list(state.get("evidence") or [])[:MAX_EVIDENCE]
     last_call = calls[-1] if calls else {}
     return {
         "verdict": verdict,

@@ -186,6 +186,50 @@ class AuditShellCase(unittest.TestCase):
         view = projection.report_view({})
         self.assertTrue(any("管线脚本" in rule for rule in view["summary_rules"]), view["summary_rules"])
 
+    def test_verdict_never_merges_model_invented_evidence(self) -> None:
+        cfg = audit_nodes.AuditContext(
+            family="step",
+            ctx=SimpleNamespace(json_retries=0),
+            stage_id="stage1", round_no=1,
+        )
+        state = {
+            "brief": {"baseline_paths": ["inputs/a"], "step_checklist": ["核对"]},
+            "evidence": ["fs.read 真实结果"],
+        }
+        payload = {
+            "verdict": "通过", "findings": [],
+            "evidence": ["编造的 cat -A 输出：lambda=1.02"],
+        }
+        with mock.patch.object(audit_nodes, "model_json_turn", return_value=(payload, [{"prompt_hash": "p", "response_sha256": "r"}])):
+            out = audit_nodes.audit_verdict(state, cfg)
+        self.assertEqual(out["evidence"], ["fs.read 真实结果"], out["evidence"])
+
+    def test_inspect_reminds_once_when_model_only_writes_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "inputs" / "lambda.txt").write_text("lambda\t1.02\n", encoding="utf-8")
+            ctx = SimpleNamespace(project_root=str(root), provider="mock")
+            cfg = audit_nodes.AuditContext(family="step", ctx=ctx, stage_id="stage1", round_no=1)
+            responses = [
+                ChatResponse(text="我已经查过了，是 1.02", tool_calls=[]),
+                ChatResponse(tool_calls=[{"id": "r1", "name": "fs.read", "args": {"path": "inputs/lambda.txt"}}]),
+                ChatResponse(text="完成"),
+            ]
+            captured: list[list[dict]] = []
+
+            def fake_turn(*_args, **kwargs):
+                captured.append(list(kwargs.get("extra_messages") or []))
+                return responses.pop(0), {"node": "audit"}
+
+            with mock.patch.object(audit_nodes, "model_turn", side_effect=fake_turn):
+                out = audit_nodes.inspect({}, cfg)
+
+            self.assertEqual(len(responses), 0, "纯文字未调工具时不应第一轮就结束")
+            self.assertTrue(any("fs.read" in s and "<TAB>" in s for s in out["evidence"]), out["evidence"])
+            second_texts = [str(m.get("content")) for m in captured[1] if m.get("role") == "user"]
+            self.assertTrue(any("提醒" in s for s in second_texts), captured[1])
+
     def test_inspect_executes_allowed_shell_and_denies_report_shell(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -194,10 +238,7 @@ class AuditShellCase(unittest.TestCase):
             (root / "inputs" / "sample.fam").write_text("".join(f"r{i}\n" for i in range(50)), encoding="utf-8")
             (root / "reports" / "stage1.md").write_text("执行体自述\n", encoding="utf-8")
             ctx = SimpleNamespace(project_root=str(root), provider="mock")
-            cfg = SimpleNamespace(
-                ctx=ctx, profile="auditor_base", slot="audit-step", family="step",
-                stage_id="stage1", round_no=1, deliverable_dir="deliverable",
-            )
+            cfg = audit_nodes.AuditContext(family="step", ctx=ctx, stage_id="stage1", round_no=1)
             responses = [
                 ChatResponse(
                     text="",
