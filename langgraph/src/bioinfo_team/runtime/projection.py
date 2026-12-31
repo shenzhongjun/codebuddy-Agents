@@ -224,6 +224,7 @@ def report_view(state: ProjectState, pending_questions: list[str] | None = None)
             "终审结论与逐步审核结论已在本视图中（final_verdict / audit_rounds），直接据实陈述，不要再复述审核过程。",
             "只输出约 300 字的正式小结正文（连续段落，不要标题、不要表格、不要 YAML）。",
             "禁止输出思考过程、禁止调用或伪造任何工具（不要写 TaskCreate、tool_call、<tool_call>、代码围栏里的调用示例）。",
+            "视图未提供管线脚本执行明细；不要声称“按派活简报中的管线脚本路径运行”或虚构脚本执行。",
         ],
     }
 

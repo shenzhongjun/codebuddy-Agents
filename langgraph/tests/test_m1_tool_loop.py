@@ -158,6 +158,34 @@ class AuditShellCase(unittest.TestCase):
             self.assertIn("shell.run", ids)
             self.assertNotIn("reports.write", ids)
 
+    def test_final_diff_excludes_process_reports_and_keeps_real_deliverables(self) -> None:
+        from bioinfo_team.runtime import projection
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "reports").mkdir()
+            (root / "deliverable").mkdir()
+            (root / "reports" / "stage1.md").write_text("阶段报告\n", encoding="utf-8")
+            ctx = SimpleNamespace(project_root=str(root))
+            cfg = SimpleNamespace(
+                ctx=ctx, expected_artifacts=["reports/stage1.md"],
+                reference_dir="", deliverable_dir="deliverable",
+                audit_report_paths=["reports/审核1-stage1-r1.md"],
+                claim_paths=["reports/stage1.md"], requirement_items=[],
+            )
+            out = audit_nodes.compute_diff({"evidence": []}, cfg)
+            diff = out["deliverable_diff"]
+            self.assertEqual(diff["expected"], [], diff)
+            self.assertEqual(diff["actual"], [], diff)
+            self.assertEqual(diff["missing"], [], diff)
+            self.assertTrue(any("期望 0 项、实际 0 项、缺 0 项" in s for s in out["evidence"]), out["evidence"])
+
+            cfg.expected_artifacts = ["reports/stage1.md", "deliverable/real.tsv"]
+            out2 = audit_nodes.compute_diff({"evidence": []}, cfg)
+            self.assertEqual(out2["deliverable_diff"]["missing"], ["deliverable/real.tsv"], out2)
+
+        view = projection.report_view({})
+        self.assertTrue(any("管线脚本" in rule for rule in view["summary_rules"]), view["summary_rules"])
+
     def test_inspect_executes_allowed_shell_and_denies_report_shell(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -273,11 +273,16 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
 
 def compute_diff(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     """终审专用：清单级差异 + 回执核对 + 需求覆盖矩阵（都是确定性计算）。"""
-    expected: list[str] = list(cfg.expected_artifacts)
+    del_dir = str(cfg.deliverable_dir or "deliverable").strip("/")
+    # deliverable_diff 只统计 deliverable/ 下的交付文件；reports/ 下的阶段报告与审核报告由回执/台账核对，
+    # 混入期望清单会造成跨目录计数矛盾（期望项在 reports/ 存在、actual 只数 deliverable/）。
+    expected: list[str] = [
+        str(item) for item in (cfg.expected_artifacts or [])
+        if str(item) == del_dir or str(item).startswith(del_dir + "/")
+    ]
     expected.extend(
-        diff_mod.expected_from_reference(cfg.reference_dir, deliverable_dir=cfg.deliverable_dir)
+        diff_mod.expected_from_reference(cfg.reference_dir, deliverable_dir=del_dir)
     )
-    expected.extend(cfg.audit_report_paths)
     result = diff_mod.compare(
         expected,
         cfg.ctx.project_root,
