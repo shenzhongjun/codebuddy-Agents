@@ -148,6 +148,10 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
         "expected_artifacts": stage.get("expected_artifacts", []),
         "checklist": stage.get("checklist", []),
         "prior_missing": prior_missing,
+        "execution_rules": [
+            "只用只读命令核对本阶段 baseline_refs / checklist；禁止自写或修改流程脚本。",
+            "结束前必须调用一次 reports.write 写当前阶段报告正文（路径由框架生成），否则交接对账判失败。",
+        ],
         # P2：审核打回后的返工范围（严格等于该轮 findings；没有返工就是空清单）
         "rework_scope": list(rework.get("scope") or []) if same_stage else [],
     }
@@ -277,10 +281,10 @@ def audit_inspect_view(
         "rules": [
             "只按 step_checklist 逐条取证；每取一条都要留下路径。",
             "reports/ 下除工作报告外禁读；supervisor/ 与 workspace/ 禁读。",
-            "凡需实测数字的核对项（行数、取值、阈值比较），必须用 fs.read 取出 inputs/ 文件正文并自己数/自己比对；"
-            "只凭 fs.stat 的 size/sha256 不算取证，不能据此下结论。",
-            "`evidence_so_far` 只是**摘要索引**（只有 size/sha256）；`fs.read` 取到的完整正文就在本轮对话里"
-            "「工具 fs.read 结果」那条消息中。核实行数/取值时请直接数那段正文，不要因为摘要里看不到正文就说没取到证据。",
+            "凡需实测数字的核对项（行数、取值、阈值比较），可用 shell.run 执行 wc -l/head/cat 等只读命令实测，"
+            "或用 fs.read 取出 inputs/ 文件正文核对；只凭 fs.stat 的 size/sha256 不算取证，不能据此下结论。",
+            "`evidence_so_far` 只是**摘要索引**（只有 size/sha256）；正文与命令输出在随后的 tool 消息里"
+            "（如「工具 fs.read 结果」对应的 tool 消息），已经在 tool 消息里给出的内容不要说成没取到。",
             "阶段报告等产物是否存在由框架确定性对账，不需要你判断；不要写“文件未落盘”这类未取证结论，"
             "也不许把没有真正执行过的命令写进 evidence。",
         ],

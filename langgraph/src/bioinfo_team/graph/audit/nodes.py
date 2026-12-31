@@ -27,7 +27,7 @@ from ...audit import diff as diff_mod
 from ...audit import independence
 from ...audit import verdict as verdict_mod
 from ...models.base import ModelError
-from ...nodes import model_json_turn, model_turn
+from ...nodes import model_json_turn, model_turn, tool_exchange_messages, tool_result_text
 from ...policy import paths as path_policy
 from ...runtime import checkpointer, projection
 from ...runtime.state import AUDIT_MAX_TURNS, StateContractError, check_state
@@ -210,7 +210,7 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
         for spec in tools_registry.tools_for(cfg.profile)
     ]
     calls: list[dict[str, Any]] = []
-    transcript: list[dict[str, str]] = []
+    transcript: list[dict[str, Any]] = []
 
     for turn in range(1, AUDIT_MAX_TURNS + 1):
         view = projection.audit_inspect_view(
@@ -236,25 +236,33 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
         if not response.tool_calls:
             break
 
-        transcript.append({"role": "assistant", "content": response.text or "（仅工具调用）"})
+        results_text: list[str] = []
         for item in response.tool_calls:
             name = str(item.get("name", ""))
             args = dict(item.get("args") or {})
-            path = str(args.get("path", "") or "")
-            decision = independence.check_read(path, root=cfg.ctx.project_root)
+            is_shell = name == "shell.run"
+            target = str(args.get("cmd" if is_shell else "path", "") or "")
+            if is_shell:
+                decision = independence.check_audit_shell(target, root=cfg.ctx.project_root)
+            else:
+                decision = independence.check_read(target, root=cfg.ctx.project_root)
             if not decision.allowed:
-                blocked.append(f"{path}（{decision.rule}: {decision.reason}）")
-                evidence.append(f"拒绝读取 {path} → 规则 {decision.rule}")
-                transcript.append({
-                    "role": "user",
-                    "content": f"工具 {name} 结果：denied: {decision.reason}（规则 {decision.rule}）",
-                })
+                blocked.append(f"{target}（{decision.rule}: {decision.reason}）")
+                action = "执行" if is_shell else "读取"
+                evidence.append(f"拒绝{action} {target} → 规则 {decision.rule}")
+                results_text.append(f"工具 {name} 结果：denied: {decision.reason}（规则 {decision.rule}）")
                 continue
-            if decision.path and path != decision.path:
+            if not is_shell and decision.path and target != decision.path:
                 args["path"] = decision.path
             result = tools_registry.execute(name, args, cfg.ctx, cfg.profile)
-            evidence.append(evidence_line(name, decision.path or path, result))
-            transcript.append({"role": "user", "content": _tool_message(name, result)})
+            evidence.append(evidence_line(name, decision.path or target, result))
+            results_text.append(
+                tool_result_text(name, result, max_content=MAX_TOOL_CONTENT)
+                if is_shell else _tool_message(name, result)
+            )
+        transcript.extend(tool_exchange_messages(
+            response, results_text, id_prefix=f"audit_{cfg.family}_r{cfg.round_no}_t{turn}",
+        ))
 
     return {
         "evidence": evidence[:MAX_EVIDENCE],

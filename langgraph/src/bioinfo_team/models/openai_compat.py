@@ -260,4 +260,8 @@ class OpenAICompatModel(ChatModel):
             args = {"_raw": str(raw_args)[:200]}
         if not isinstance(args, dict):
             args = {"_raw": str(args)[:200]}
-        return {"name": str(function.get("name", "")), "args": args}
+        parsed = {"name": str(function.get("name", "")), "args": args}
+        call_id = str(item.get("id") or "")
+        if call_id:
+            parsed["id"] = call_id
+        return parsed

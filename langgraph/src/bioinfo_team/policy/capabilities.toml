@@ -37,15 +37,15 @@ write_dirs = ["reports", "workspace"]
 tools = ["fs.list", "fs.stat", "fs.read", "shell.run", "reports.write"]
 
 [profiles.auditor_base]
-label = "审核1（逐步，P2 绑定）"
-shell = "none"
+label = "审核1（逐步，受限只读复算）"
+shell = "readonly"
 read_scope = "project"
 write_dirs = ["reports"]
-tools = ["fs.list", "fs.stat", "fs.read"]
+tools = ["fs.list", "fs.stat", "fs.read", "shell.run"]
 
 [profiles.auditor_final]
-label = "审核2（终审，P2 绑定）"
-shell = "none"
+label = "审核2（终审，受限只读复算）"
+shell = "readonly"
 read_scope = "project"
 write_dirs = ["reports"]
-tools = ["fs.list", "fs.stat", "fs.read"]
+tools = ["fs.list", "fs.stat", "fs.read", "shell.run"]

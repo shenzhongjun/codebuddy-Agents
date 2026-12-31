@@ -167,7 +167,7 @@ class BlacklistInGraphCase(unittest.TestCase):
 
             def spy(*args, **kwargs):
                 for message in kwargs.get("extra_messages") or []:
-                    if message.get("role") == "user":
+                    if message.get("role") == "tool":
                         captured.append(str(message.get("content")))
                 return original(*args, **kwargs)
 

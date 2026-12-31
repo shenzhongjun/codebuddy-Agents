@@ -82,6 +82,30 @@ def normalize(path: str, *, root: str | os.PathLike[str] | None = None) -> tuple
     return rel, ""
 
 
+def check_audit_shell(cmd: str, *, root: str | os.PathLike[str]) -> Decision:
+    """审核员只读 shell 预检：先过命令白名单，再对每个非选项参数过读黑名单（防 shell 绕路读产物）。"""
+    import shlex
+    from pathlib import Path
+
+    from ..policy import commands as cmd_policy
+
+    raw = str(cmd or "").strip()
+    base = cmd_policy.check_shell(raw, Path(root), "readonly")
+    if not base.allowed:
+        return Decision(False, base.rule or "shell_denied", f"只读命令白名单拒绝：{base.reason}")
+    try:
+        argv = shlex.split(raw)
+    except ValueError as exc:
+        return Decision(False, "shell_parse", f"命令参数解析失败：{exc}")
+    for token in argv[1:]:
+        if not token or token.startswith("-"):
+            continue
+        checked = check_read(token, root=root)
+        if not checked.allowed:
+            return Decision(False, checked.rule, f"命令参数 {token!r} 命中读取限制：{checked.reason}")
+    return Decision(True, "", "只读命令与参数路径均通过")
+
+
 def check_read(
     path: str,
     *,

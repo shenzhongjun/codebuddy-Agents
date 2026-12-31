@@ -52,7 +52,7 @@ class ChatRequest:
     stage_id: str
     round: int
     turn: int
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
     tools: list[dict[str, Any]] = field(default_factory=list)
     max_tokens: int | None = None
 

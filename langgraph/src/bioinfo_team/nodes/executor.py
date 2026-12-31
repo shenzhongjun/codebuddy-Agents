@@ -18,7 +18,7 @@ from ..models.base import ModelRaised
 from ..runtime import projection
 from ..runtime.state import EXECUTOR_MAX_TURNS
 from ..tools import registry
-from . import model_turn
+from . import model_turn, tool_exchange_messages, tool_result_text
 
 MAX_FIXED_REFS = 6
 
@@ -184,7 +184,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     view_state["stage_runtime"] = {**runtime, "round": round_no, "status": "running"}
     view = projection.executor_view(view_state)
 
-    transcript: list[dict[str, str]] = []
+    transcript: list[dict[str, Any]] = []
     calls: list[dict[str, Any]] = []
     artifacts: list[dict[str, Any]] = []
     shell_entries: list[dict[str, Any]] = []
@@ -214,11 +214,11 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             blocked_here = True
             break
 
-        transcript.append({"role": "assistant", "content": response.text or "（仅工具调用）"})
         if not response.tool_calls:
             break
 
         stop_now = False
+        tool_texts: list[str] = []
         for item in response.tool_calls:
             name = str(item.get("name", ""))
             args = item.get("args", {}) or {}
@@ -232,7 +232,10 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
                 if _should_stop(result.rule):
                     stop_now = True
             steps.append(f"第{turn}轮 {name} → {result.digest()[:120]}")
-            transcript.append({"role": "user", "content": f"工具 {name} 结果：{result.digest()}"})
+            tool_texts.append(tool_result_text(name, result))
+        transcript.extend(tool_exchange_messages(
+            response, tool_texts, id_prefix=f"exec_{stage_id}_r{round_no}_t{turn}",
+        ))
         if stop_now:
             break
     else:

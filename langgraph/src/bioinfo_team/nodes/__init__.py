@@ -40,12 +40,12 @@ def model_turn(
     round_no: int = 0,
     turn: int = 1,
     tools: list[dict[str, Any]] | None = None,
-    extra_messages: list[dict[str, str]] | None = None,
+    extra_messages: list[dict[str, Any]] | None = None,
     brief: str | None = None,
     max_tokens: int | None = None,
 ) -> tuple[ChatResponse, ModelCall]:
     system_content = ctx.system_prompt_brief(brief) if brief else ctx.system_prompt(SLOT_ROLE[slot])
-    messages: list[dict[str, str]] = [
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_content},
         {"role": "user", "content": projection.render(view)},
     ]
@@ -71,6 +71,48 @@ def model_turn(
         "turn": turn,
     }
     return response, call
+
+
+def tool_exchange_messages(
+    response: ChatResponse,
+    results: list[str],
+    *,
+    id_prefix: str,
+) -> list[dict[str, Any]]:
+    """把一轮工具调用拼成标准消息：1 条 assistant(tool_calls) + N 条 role=tool。"""
+    calls = list(response.tool_calls or [])
+    if len(results) != len(calls):
+        raise ValueError(f"工具结果数 {len(results)} 与 tool_calls 数 {len(calls)} 不一致")
+    payload_calls: list[dict[str, Any]] = []
+    tool_messages: list[dict[str, Any]] = []
+    for index, (item, content) in enumerate(zip(calls, results), start=1):
+        call_id = str(item.get("id") or f"{id_prefix}_{index}")
+        payload_calls.append({
+            "id": call_id,
+            "type": "function",
+            "function": {
+                "name": str(item.get("name", "")),
+                "arguments": json.dumps(item.get("args") or {}, ensure_ascii=False),
+            },
+        })
+        tool_messages.append({
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": str(content),
+        })
+    return [
+        {"role": "assistant", "content": response.text or "", "tool_calls": payload_calls},
+        *tool_messages,
+    ]
+
+
+def tool_result_text(name: str, result: Any, *, max_content: int = 2000) -> str:
+    """给模型看的工具结果：fs.read 附正文；其余用 digest（shell digest 已含前 3 行 stdout）。"""
+    body = result.data.get("content") if isinstance(getattr(result, "data", None), dict) else None
+    if result.ok and name == "fs.read" and body is not None:
+        flag = "已截断" if result.data.get("truncated") else "完整"
+        return f"{result.digest()}\n正文（{flag}）：\n{str(body)[:max_content]}"
+    return result.digest()
 
 
 def parse_json_block(text: str, node: str) -> Any:

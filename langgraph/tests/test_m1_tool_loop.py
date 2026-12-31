@@ -1,0 +1,159 @@
+"""M1 契约：标准 OpenAI 工具消息链、执行体正文回灌、审核受限只读 shell。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from bioinfo_team.audit import independence
+from bioinfo_team.graph.audit import nodes as audit_nodes
+from bioinfo_team.models.base import ChatResponse
+from bioinfo_team.models.openai_compat import OpenAICompatModel
+from bioinfo_team.nodes import tool_exchange_messages, tool_result_text
+from bioinfo_team.nodes import executor as executor_mod
+from bioinfo_team.tools import registry
+
+
+class ToolMessageContractCase(unittest.TestCase):
+    def test_tool_call_preserves_id_when_endpoint_returns_it(self) -> None:
+        item = {
+            "id": "call_abc",
+            "type": "function",
+            "function": {"name": "fs.read", "arguments": json.dumps({"path": "inputs/a.txt"})},
+        }
+        parsed = OpenAICompatModel._tool_call(item)
+        self.assertEqual(parsed["id"], "call_abc")
+        self.assertEqual(parsed["name"], "fs.read")
+        self.assertEqual(parsed["args"], {"path": "inputs/a.txt"})
+
+    def test_exchange_messages_use_assistant_tool_calls_and_tool_role(self) -> None:
+        response = ChatResponse(
+            text="",
+            tool_calls=[
+                {"id": "call_1", "name": "shell.run", "args": {"cmd": "wc -l inputs/a.txt"}},
+                {"name": "fs.read", "args": {"path": "inputs/b.txt"}},
+            ],
+        )
+        messages = tool_exchange_messages(response, ["out1", "out2"], id_prefix="probe_turn1")
+        self.assertEqual(len(messages), 3)
+        assistant = messages[0]
+        self.assertEqual(assistant["role"], "assistant")
+        self.assertEqual(assistant["tool_calls"][0]["id"], "call_1")
+        args_text = assistant["tool_calls"][0]["function"]["arguments"]
+        self.assertEqual(json.loads(args_text), {"cmd": "wc -l inputs/a.txt"})
+        self.assertEqual(messages[1], {"role": "tool", "tool_call_id": "call_1", "content": "out1"})
+        second_id = assistant["tool_calls"][1]["id"]
+        self.assertTrue(second_id)
+        self.assertEqual(messages[2]["tool_call_id"], second_id)
+        self.assertEqual(messages[2]["role"], "tool")
+
+    def test_executor_receives_fs_body_in_tool_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "inputs" / "a.txt").write_text("VALUE=42\nLINE2\n", encoding="utf-8")
+            ctx = SimpleNamespace(
+                project_root=str(root), provider="mock", graph_version="test",
+                executor_fixed=False, run_no=1,
+            )
+            seen_extra: list[list[dict]] = []
+            responses = [
+                ChatResponse(
+                    text="",
+                    tool_calls=[{"id": "read_1", "name": "fs.read", "args": {"path": "inputs/a.txt"}}],
+                ),
+                ChatResponse(text="已读完"),
+            ]
+
+            def fake_turn(_ctx, **kwargs):
+                seen_extra.append(list(kwargs.get("extra_messages") or []))
+                return responses.pop(0), {"node": "executor"}
+
+            state = {"stage_runtime": {"stage_id": "stage1", "round": 1, "status": "running"}}
+            with mock.patch.object(executor_mod, "model_turn", side_effect=fake_turn):
+                executor_mod.executor(state, ctx)
+
+            self.assertEqual(len(seen_extra), 2)
+            second = seen_extra[1]
+            tool_msgs = [m for m in second if m.get("role") == "tool"]
+            self.assertEqual(len(tool_msgs), 1, second)
+            self.assertIn("VALUE=42", str(tool_msgs[0]["content"]))
+
+
+class AuditShellCase(unittest.TestCase):
+    def test_shell_precheck_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "reports").mkdir()
+            (root / "inputs" / "sample.fam").write_text("x\n", encoding="utf-8")
+            (root / "reports" / "stage1.md").write_text("secret\n", encoding="utf-8")
+
+            self.assertTrue(independence.check_audit_shell("wc -l inputs/sample.fam", root=root).allowed)
+            for cmd in (
+                "cat reports/x.md",
+                "wc -l reports/stage1.md",
+                "head supervisor/plan.md",
+                "grep secret workspace/log.txt",
+                "python3 -c 'print(1)'",
+            ):
+                with self.subTest(cmd=cmd):
+                    self.assertFalse(independence.check_audit_shell(cmd, root=root).allowed, cmd)
+
+    def test_auditor_profiles_have_shell_run_but_no_write_tool(self) -> None:
+        for profile in ("auditor_base", "auditor_final"):
+            ids = {spec.id for spec in registry.tools_for(profile)}
+            self.assertIn("shell.run", ids)
+            self.assertNotIn("reports.write", ids)
+
+    def test_inspect_executes_allowed_shell_and_denies_report_shell(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "reports").mkdir()
+            (root / "inputs" / "sample.fam").write_text("".join(f"r{i}\n" for i in range(50)), encoding="utf-8")
+            (root / "reports" / "stage1.md").write_text("执行体自述\n", encoding="utf-8")
+            ctx = SimpleNamespace(project_root=str(root), provider="mock")
+            cfg = SimpleNamespace(
+                ctx=ctx, profile="auditor_base", slot="audit-step", family="step",
+                stage_id="stage1", round_no=1, deliverable_dir="deliverable",
+            )
+            responses = [
+                ChatResponse(
+                    text="",
+                    tool_calls=[
+                        {"id": "s1", "name": "shell.run", "args": {"cmd": "wc -l inputs/sample.fam"}},
+                        {"id": "s2", "name": "shell.run", "args": {"cmd": "cat reports/stage1.md"}},
+                    ],
+                ),
+                ChatResponse(text="取证完成"),
+            ]
+            captured: list[list[dict]] = []
+
+            def fake_turn(*_args, **kwargs):
+                captured.append(list(kwargs.get("extra_messages") or []))
+                return responses.pop(0), {"node": "audit_step_inspect"}
+
+            with mock.patch.object(audit_nodes, "model_turn", side_effect=fake_turn):
+                out = audit_nodes.inspect({}, cfg)
+
+            self.assertTrue(any("wc -l" in line for line in out["evidence"]), out["evidence"])
+            self.assertTrue(any("blocked_read" in item for item in out["blocked_reads"]), out["blocked_reads"])
+            tool_msgs = [m for m in captured[-1] if m.get("role") == "tool"]
+            by_id = {m["tool_call_id"]: m for m in tool_msgs}
+            self.assertEqual({m["tool_call_id"] for m in tool_msgs}, {"s1", "s2"}, tool_msgs)
+            # 按请求顺序核对：s1 拿到正常命令摘要，s2 拿到拒绝信息
+            assistant_ids = [
+                c["id"] for m in captured[-1] if m.get("role") == "assistant"
+                for c in m.get("tool_calls", [])
+            ]
+            self.assertEqual(len(assistant_ids), 2)
+            self.assertIn("denied", str(by_id[assistant_ids[1]]["content"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
