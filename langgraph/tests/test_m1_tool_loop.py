@@ -204,6 +204,49 @@ class AuditShellCase(unittest.TestCase):
             out = audit_nodes.audit_verdict(state, cfg)
         self.assertEqual(out["evidence"], ["fs.read 真实结果"], out["evidence"])
 
+    def test_executor_last_turn_report_counts_as_done(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "inputs" / "lambda.txt").write_text("1.02\n", encoding="utf-8")
+            ctx = SimpleNamespace(
+                project_root=str(root), provider="mock", graph_version="test",
+                executor_fixed=False, run_no=1, force=True,
+            )
+            responses = [
+                *[
+                    ChatResponse(tool_calls=[{
+                        "id": f"r{i}", "name": "fs.read", "args": {"path": "inputs/lambda.txt"},
+                    }])
+                    for i in range(1, 4)
+                ],
+                ChatResponse(tool_calls=[{
+                    "id": "w4", "name": "reports.write",
+                    "args": {"content": "# stage2 报告\nlambda=1.02，通过。\n"},
+                }]),
+            ]
+            views: list[dict] = []
+
+            def fake_turn(_ctx, **kwargs):
+                views.append(kwargs["view"])
+                return responses.pop(0), {"node": "executor"}
+
+            state = {
+                "stage_runtime": {"stage_id": "stage2", "round": 1, "status": "running"},
+                "plan": {"stages": [{"stage_id": "stage2", "baseline_refs": ["inputs/lambda.txt"],
+                                    "checklist": ["核对"], "expected_artifacts": ["reports/stage2.md"]}],
+                         "cursor": 0},
+            }
+            with mock.patch.object(executor_mod, "EXECUTOR_MAX_TURNS", 4):
+                with mock.patch.object(executor_mod, "model_turn", side_effect=fake_turn):
+                    out = executor_mod.executor(state, ctx)
+
+            self.assertEqual(len(views), 4)
+            self.assertEqual(views[-1].get("loop_turn"), 4)
+            self.assertTrue(views[-1].get("final_turn_instruction"))
+            self.assertEqual(out["stage_runtime"]["blockers"], [], out["stage_runtime"])
+            self.assertTrue((root / "reports" / "stage2.md").is_file())
+
     def test_inspect_reminds_once_when_model_only_writes_text(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

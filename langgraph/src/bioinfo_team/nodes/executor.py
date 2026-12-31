@@ -204,11 +204,18 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     blocked_here = False
 
     for turn in range(1, EXECUTOR_MAX_TURNS + 1):
+        turn_view = dict(view)
+        turn_view["loop_turn"] = turn
+        turn_view["loop_max_turns"] = EXECUTOR_MAX_TURNS
+        if turn == EXECUTOR_MAX_TURNS:
+            turn_view["final_turn_instruction"] = (
+                "这是最后一轮工具调用：若当前阶段报告还没写出，本轮必须调用 reports.write；不要再去列目录。"
+            )
         response, call = model_turn(
             ctx,
             node="executor",
             slot="executor",
-            view=view,
+            view=turn_view,
             stage_id=stage_id,
             round_no=round_no,
             turn=turn,
@@ -249,8 +256,10 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         if stop_now:
             break
     else:
-        blockers.append(f"executor:max_turns:{stage_id}")
-        blocked_here = True
+        report_written = any(item.get("kind") == "报告" for item in artifacts)
+        if not report_written:
+            blockers.append(f"executor:max_turns:{stage_id}")
+            blocked_here = True
 
     claims = dict(state.get("executor_claims") or {})
     claims[stage_id] = {
