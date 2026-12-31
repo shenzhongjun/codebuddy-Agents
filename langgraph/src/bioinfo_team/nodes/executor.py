@@ -2,7 +2,7 @@
 
 循环规则（P1 固定）：
 - 最多 `EXECUTOR_MAX_TURNS=8` 轮；用满即 blocked（不静默降级）；
-- 任一工具调用被 policy 拒绝（deny / jail / 档案不含）→ 立即停手，把理由记进 self_check.deviations；
+- shell 词法/白名单拒绝发生在子进程启动前（零副作用），回灌给模型允许改命令继续；写越权/路径越权等权限拒绝仍立即停手，理由记进 self_check.deviations；
 - 剧本 `raise` 的 ToolError / MissingArtifact → 记 blocker 并 blocked；ModelError → 直接抛，退出码 1；
 - 结束后必须留下 `executor_claims[stage_id]`（哪怕是"没产出任何文件"的空账），
   validate_handoff 会拿它和预期产物对账，空账直接判不合格。
@@ -31,6 +31,11 @@ STOP_RULES = (
     "read_outside_project",
     "shell_not_allowed",
 )
+SHELL_RETRYABLE_DENY_PREFIXES = (
+    "deny_token:", "deny_command:", "deny_flag:", "not_allowlisted:",
+)
+SHELL_RETRYABLE_DENY_RULES = frozenset({"deny_newline", "parse_error"})
+
 STOP_RULE_PREFIXES = (
     "deny_",
     "not_allowlisted",
@@ -42,7 +47,12 @@ STOP_RULE_PREFIXES = (
 )
 
 
-def _should_stop(rule: str) -> bool:
+def _should_stop(rule: str, *, tool_name: str = "") -> bool:
+    # shell.run 的这几类拒绝都在 subprocess 启动前触发、零副作用；允许模型改用 fs.read 或写报告。
+    if tool_name == "shell.run" and (
+        rule in SHELL_RETRYABLE_DENY_RULES or rule.startswith(SHELL_RETRYABLE_DENY_PREFIXES)
+    ):
+        return False
     return rule in STOP_RULES or rule.startswith(STOP_RULE_PREFIXES)
 
 
@@ -229,7 +239,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
                 artifacts.append(result.data["artifact"])
             if not result.ok:
                 deviations.append(f"{name}:{result.rule}")
-                if _should_stop(result.rule):
+                if _should_stop(result.rule, tool_name=name):
                     stop_now = True
             steps.append(f"第{turn}轮 {name} → {result.digest()[:120]}")
             tool_texts.append(tool_result_text(name, result))

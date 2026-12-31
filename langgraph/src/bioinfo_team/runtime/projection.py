@@ -151,6 +151,7 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
         "execution_rules": [
             "只用只读命令核对本阶段 baseline_refs / checklist；禁止自写或修改流程脚本。",
             "结束前必须调用一次 reports.write 写当前阶段报告正文（路径由框架生成），否则交接对账判失败。",
+            "shell.run 不许管道 |、重定向 > 或串联；比较符字符串里也不要写 >。若被拒，改用 fs.read 读到的内容核对，并继续调用 reports.write 写报告。",
         ],
         # P2：审核打回后的返工范围（严格等于该轮 findings；没有返工就是空清单）
         "rework_scope": list(rework.get("scope") or []) if same_stage else [],

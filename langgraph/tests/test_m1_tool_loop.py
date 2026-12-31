@@ -83,6 +83,54 @@ class ToolMessageContractCase(unittest.TestCase):
             self.assertEqual(len(tool_msgs), 1, second)
             self.assertIn("VALUE=42", str(tool_msgs[0]["content"]))
 
+    def test_executor_recovers_from_shell_token_deny_and_writes_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            (root / "inputs" / "lambda.txt").write_text("lambda\t1.02\n", encoding="utf-8")
+            ctx = SimpleNamespace(
+                project_root=str(root), provider="mock", graph_version="test",
+                executor_fixed=False, run_no=1, force=True,
+            )
+            responses = [
+                ChatResponse(
+                    text="",
+                    tool_calls=[{
+                        "id": "c1", "name": "shell.run",
+                        "args": {"cmd": "cat inputs/lambda.txt | wc -l"},
+                    }],
+                ),
+                ChatResponse(
+                    text="",
+                    tool_calls=[{
+                        "id": "c2", "name": "reports.write",
+                        "args": {"content": "# lambda 核对报告\nlambda=1.02，在 0.9～1.1 之间。\n"},
+                    }],
+                ),
+                ChatResponse(text="已完成核对并写出报告"),
+            ]
+
+            def fake_turn(_ctx, **kwargs):
+                return responses.pop(0), {"node": "executor"}
+
+            state = {
+                "stage_runtime": {"stage_id": "stage1", "round": 1, "status": "running"},
+                "plan": {"stages": [{"stage_id": "stage1", "baseline_refs": ["inputs/lambda.txt"],
+                                    "checklist": ["核对 lambda"], "expected_artifacts": ["reports/stage1.md"]}],
+                         "cursor": 0},
+            }
+            with mock.patch.object(executor_mod, "model_turn", side_effect=fake_turn):
+                out = executor_mod.executor(state, ctx)
+
+            self.assertEqual(len(responses), 0, "遇到 shell 词法拒绝后应继续后续模型轮次，而不是第一轮就 break")
+            self.assertTrue((root / "reports" / "stage1.md").is_file(), out)
+            self.assertEqual(out["stage_runtime"]["blockers"], [])
+            self.assertEqual(out["stage_runtime"]["status"], "running")
+            self.assertTrue(out["shell_log"], "被拒绝的 shell 记录也应留痕")
+        self.assertFalse(executor_mod._should_stop("deny_token:>", tool_name="shell.run"))
+        self.assertTrue(executor_mod._should_stop("write_jail", tool_name="shell.run"))
+        self.assertTrue(executor_mod._should_stop("path_outside_project:x", tool_name="shell.run"))
+
 
 class AuditShellCase(unittest.TestCase):
     def test_shell_precheck_rules(self) -> None:
