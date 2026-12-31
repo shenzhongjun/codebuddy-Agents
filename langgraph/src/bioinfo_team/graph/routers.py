@@ -14,6 +14,35 @@ from __future__ import annotations
 from typing import Any
 
 from ..audit.verdict import PASS_VERDICTS
+from ..runtime.state import blocked_reasons
+
+
+def _gate_rejected(state: dict[str, Any]) -> bool:
+    return any(str(code).startswith("gate_rejected:") for code in blocked_reasons(state))
+
+
+def after_requirement_gate(state: dict[str, Any]) -> str:
+    """`需求口径` 门禁后：拒绝 → mark_blocked；revise 仍有剩余歧义 → 回本门禁再问；否则去 `疑点` 门禁。"""
+    if _gate_rejected(state):
+        return "mark_blocked"
+    rec = next(
+        (g for g in (state.get("gates") or []) if g.get("gate_id") == "gate:需求口径"),
+        None,
+    )
+    if rec and rec.get("answer") == "revise" and ((state.get("requirement") or {}).get("ambiguities")):
+        return "requirement_gate"
+    return "doubt_gate"
+
+
+def after_doubt_gate(state: dict[str, Any]) -> str:
+    """`疑点` 门禁后：拒绝 → mark_blocked；还有待处理疑点 → 再进本门禁；否则去规划。"""
+    if _gate_rejected(state):
+        return "mark_blocked"
+    has_more = any(
+        isinstance(item, dict) and item.get("kind") == "疑点"
+        for item in (state.get("gate_requests") or [])
+    )
+    return "doubt_gate" if has_more else "plan_stages"
 
 
 def _status(state: dict[str, Any]) -> str:

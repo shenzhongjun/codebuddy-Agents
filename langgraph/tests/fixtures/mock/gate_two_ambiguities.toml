@@ -1,0 +1,67 @@
+# 双歧义剧本：两条口径歧义，验证 revise 只答一条时回本门禁再问剩余项（M2-lite）
+version = 1
+name = "gate_two_ambiguities"
+
+[[responses]]
+node = "requirement_parse"
+text = '''
+{"items": [{"key": "项目类型", "value": "methylation", "source": "客户需求", "explicit": true}],
+ "ambiguities": [
+   {"item": "人群来源", "why": "客户没说清是 EUR 还是 EAS", "options": ["EUR", "EAS"]},
+   {"item": "比较方式", "why": "三组样本怎么拆比较未指定", "options": ["两两比较", "只比处理组和对照"]}
+ ]}
+'''
+
+[[responses]]
+node = "plan_stages"
+text = '''
+{"stages": [
+  {"stage_id": "stage1", "name": "甲基化质控", "baseline_refs": ["inputs/ref-methylation.tsv"],
+   "script_paths": ["scripts/stage-one.sh"], "expected_artifacts": ["reports/stage1.md"],
+   "checklist": ["beta 值分布"]}
+]}
+'''
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 1
+tool_calls = [{ name = "reports.write", args = { content = "# stage1 甲基化质控报告（mock）\n\n- beta 值：假数字\n" } }]
+
+[[responses]]
+node = "executor"
+stage = "stage1"
+turn = 2
+text = "stage1 完成"
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "inputs/ref-methylation.tsv" } }]
+
+[[responses]]
+node = "audit_step_inspect"
+turn = 2
+text = "已按检查单取证完毕。"
+
+[[responses]]
+node = "audit_step_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["inputs/ref-methylation.tsv 存在且可读"]}'''
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 1
+tool_calls = [{ name = "fs.stat", args = { path = "deliverable/d1.tsv" } }]
+
+[[responses]]
+node = "audit_final_inspect"
+turn = 2
+text = "交付清单与需求矩阵已核对。"
+
+[[responses]]
+node = "audit_final_verdict"
+text = '''{"verdict": "通过", "findings": [], "evidence": ["deliverable/d1.tsv 与交付清单一致"]}'''
+
+[[responses]]
+node = "write_report"
+text = "按用户确认口径跑完（mock 小结）。"

@@ -249,9 +249,14 @@ class Gate(TypedDict):
     options: list[dict[str, str]]
     recommendation: str
     asked_at: str
+    # M2-lite：answer 存规范化后的用户决定（approve / reject / revise），未答复为 None
     answer: str | None
     answered_at: str | None
     checkpoint_id: str | None
+    # 补充说明（长说明落盘到 supervisor/门禁-<kind>.md，这里截断保存，守 16KiB 上限）
+    rationale: str
+    # 同一 gate_id 第几次提问（revise 未清完剩余歧义再回来时递增）
+    round: int
 
 
 class Rework(TypedDict):
@@ -356,7 +361,9 @@ class ProjectState(TypedDict, total=False):
     rework_history: Annotated[list[dict], merge_rework_history]
     final_audit: FinalAudit
     step_audits: list[StepAudit]  # P1 遗留字段，P2 起用 audit_runs，不再写
-    gates: list[Gate]  # P3
+    gates: list[Gate]  # M2-lite：人工门禁记录（节点内按 gate_id 合并，重复 gate_id 不叠加）
+    # 待处理的显式门禁请求（如 kind="疑点"）；对应门禁消费后从该列表移除
+    gate_requests: list[dict[str, Any]]
 
 
 class StepAuditState(TypedDict, total=False):
@@ -476,7 +483,12 @@ def blocked_reasons(state: dict) -> list[str]:
 
 
 def pending_questions(state: dict) -> list[str]:
-    return [item for item in state.get("blockers", []) if item.startswith("ambiguity:")]
+    """仍未答复的歧义问题（已被门禁/人工答复标 resolved 的不再算待确认）。"""
+    done = resolved_codes(state)
+    return [
+        item for item in state.get("blockers", [])
+        if item.startswith("ambiguity:") and item not in done
+    ]
 
 
 RESOLVABLE_MODEL_CODES = ("model:empty_summary", "model:length_truncated")

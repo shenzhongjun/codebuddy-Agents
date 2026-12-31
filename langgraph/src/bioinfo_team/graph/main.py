@@ -2,7 +2,11 @@
 
 结构（与 `graph --mermaid` 输出一致，声明在 graph/registry.py）：
 
-    START → on_run_start → requirement_parse → plan_stages → dispatch
+    START → on_run_start → requirement_parse → requirement_gate
+              ├ 拒绝/超限 → mark_blocked → END
+              ├ revise 仍有剩余歧义 → requirement_gate（再问）
+              └ 放行 → doubt_gate（显式疑点 gate_requests 才 interrupt，无则直通）→ plan_stages
+          plan_stages → dispatch
           → executor → validate_handoff
               ├ rework（round<2）→ executor
               ├ blocked（round>=2）→ mark_blocked → END
@@ -126,7 +130,25 @@ def build_graph(*, ctx: Any = None, checkpointer: Any = None) -> Any:
 
     builder.add_edge(START, registry.START_NODE)
     builder.add_edge("on_run_start", "requirement_parse")
-    builder.add_edge("requirement_parse", "plan_stages")
+    builder.add_edge("requirement_parse", "requirement_gate")
+    builder.add_conditional_edges(
+        "requirement_gate",
+        routers.after_requirement_gate,
+        {
+            "doubt_gate": "doubt_gate",
+            "requirement_gate": "requirement_gate",
+            "mark_blocked": "mark_blocked",
+        },
+    )
+    builder.add_conditional_edges(
+        "doubt_gate",
+        routers.after_doubt_gate,
+        {
+            "plan_stages": "plan_stages",
+            "doubt_gate": "doubt_gate",
+            "mark_blocked": "mark_blocked",
+        },
+    )
     builder.add_edge("plan_stages", "dispatch")
     builder.add_edge("dispatch", "executor")
     builder.add_edge("executor", "validate_handoff")

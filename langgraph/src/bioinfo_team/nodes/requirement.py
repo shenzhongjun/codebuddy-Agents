@@ -1,16 +1,17 @@
 """requirement_parse：把需求解析成条目 + 歧义清单（LLM 节点，mock 下走剧本）。
 
-歧义不做门禁（P1 决定）：`requirement.ambiguities` 非空时
-- 选保守默认继续跑；
-- 记 `ambiguity:<item>` 到 blockers（前缀区分，不算真阻断）；
-- 需求表里单列"待用户确认"，工作报告也会列。
-P3 才改成 interrupt 停下来问人。
+M2-lite 起歧义不再直接放行：`requirement.ambiguities` 非空时
+- 记 `ambiguity:<item>` 到 blockers（前缀区分，不算业务阻断）；
+- 需求表里单列"待用户确认"；
+- 紧接着由独立门禁节点 `requirement_gate` 做 `interrupt` 停下问用户，
+  用户 `approve` / `revise` 后歧义才标 resolved，拒绝则走阻断收工。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ..models.base import ModelError
 from ..policy import paths as path_policy
 from ..runtime import projection
 from ..tools import reports

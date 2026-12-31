@@ -26,7 +26,7 @@ from ...audit import brief as brief_mod
 from ...audit import diff as diff_mod
 from ...audit import independence
 from ...audit import verdict as verdict_mod
-from ...models.base import ModelError
+from ...models.base import ModelError, TransientModelError
 from ...nodes import model_json_turn, model_turn, tool_exchange_messages, tool_result_text
 from ...policy import paths as path_policy
 from ...runtime import checkpointer, projection
@@ -605,8 +605,24 @@ def run_audit(
                 values = {}
         reused = bool(values.get("verdict"))
         if not reused:
+            # M2-lite：子图上次因传输异常中断时，已有未完成的子图 checkpoint（next 非空、brief 一致），
+            # 必须传 None 从挂起节点续跑，而不是重新塞 {"brief": ...} 把 open_brief/inspect 从头再跑一遍。
+            pending_next = tuple(snapshot.next or ())
+            can_resume_sub = (
+                bool(values)
+                and bool(pending_next)
+                and str(values.get("brief_sha256", "")) == brief_sha
+                and str(values.get("main_instance", "") or main_instance) == main_instance
+            )
             try:
-                graph.invoke({"brief": dict(normalized)}, config)
+                if can_resume_sub:
+                    graph.invoke(None, config)
+                else:
+                    graph.invoke({"brief": dict(normalized)}, config)
+            except TransientModelError:
+                # 传输超时/连接失败重试耗尽属于基础设施异常：原样抛给主图边界，
+                # 保留父图与子图 checkpoint 供 resume 续跑，绝不转成 AuditFailure 业务阻断。
+                raise
             except (ModelError, brief_mod.BriefError, verdict_mod.VerdictError, StateContractError) as exc:
                 raise AuditFailure(family, stage_id, round_no, f"{type(exc).__name__}: {exc}") from exc
             _maybe_crash_post(ctx, stage_id)

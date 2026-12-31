@@ -69,22 +69,31 @@ class GraphE2ECase(unittest.TestCase):
             new_dirs = {path.name for path in proj.iterdir() if path.is_dir()} - {"inputs", "scripts", "deliverable", "reference"}
             self.assertEqual(new_dirs, {"reports", "supervisor", "workspace"})
 
-    def test_ambiguity_does_not_block(self) -> None:
+    def test_ambiguity_pauses_gate_then_resume_passes(self) -> None:
+        # M2-lite 起歧义不再静默放行：先在 requirement_gate interrupt 暂停（退出码 3），
+        # 用户明确给 --decision 后才放行；approve 后歧义 resolved、待确认为空。
         with H.tmpdir() as tmp:
             tmp_path = H.Path(tmp)
             proj = H.copy_project(tmp_path)
             with H.env(**H.standard_env(tmp_path, script="ambiguous.toml")):
-                code, out, err = H.run_cli([
-                    "run", "--project", "demo", "--root", str(proj), "--type", "methylation",
+                code, _out, err = H.run_cli([
+                    "run", "--project", "demo", "--root", str(proj), "--type", "methylation", "--json",
                 ])
-                self.assertEqual(code, 0, f"歧义不该阻断：{err}")
+                self.assertEqual(code, 3, f"歧义应先触发门禁暂停（退出码 3）：{err}")
+                self.assertFalse((proj / "supervisor" / "计划书.md").exists())
+
+                code, out, err = H.run_cli([
+                    "resume", "--project", "demo", "--decision", "approve",
+                    "--rationale", "客户确认东亚人群", "--answer", "人群来源=EAS",
+                ])
+                self.assertEqual(code, 0, f"放行后应跑完：{err}\n{out}")
                 code, out, err = H.run_cli(["status", "--project", "demo", "--json"])
             data = H.json_out(out)
-            self.assertEqual(len(data["pending_questions"]), 1)
+            self.assertEqual(data["pending_questions"], [])
             self.assertEqual(data["blockers"], [])
+            self.assertFalse(data["awaiting_gate"])
             requirement_doc = (proj / "supervisor" / "需求表.md").read_text(encoding="utf-8")
-            self.assertIn("待用户确认", requirement_doc)
-            self.assertIn("人群来源", requirement_doc)
+            self.assertIn("| 人群来源 | EAS | 用户决策 | 是 |", requirement_doc)
 
     def test_mermaid_has_all_nodes(self) -> None:
         text = H.mermaid()

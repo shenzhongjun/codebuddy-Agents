@@ -6,9 +6,10 @@ P1 新增：run / resume / status，另外 doctor 多三项检查（存档可写
 退出码约定（全局统一）：
   0 = 真做完（报告写出来了、产物齐了）
   1 = 阻断或失败（blocked 报告 / 模型节点报错 / 存档异常）
-  2 = 用法或配置问题（缺 provider/model/key、剧本缺格、参数不对）
+  2 = 用法或配置问题（缺 provider/model/key、剧本缺格、参数不对、门禁暂停但未给答复）
+  3 = 人工门禁暂停（已 interrupt 挂起，等待 resume --decision ... 放行）
 
-`gate` 仍是 P3 的占位，命中就给明确提示、不静默。
+M2-lite 起 `gate` 不再是占位：不带答复参数时只读查看当前挂起门禁与历史记录，带 `--decision` 等参数时等价于提交门禁答复的 resume。
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ MIN_PYTHON = (3, 11)
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
+EXIT_GATE_PAUSED = 3
 
 
 def _display_width(text: str) -> int:
@@ -617,6 +619,8 @@ def _report(result: runner.RunResult, as_json: bool) -> int:
                 "thread_id": result.thread_id,
                 "exit_code": result.exit_code,
                 "blocked": result.blocked,
+                "awaiting_gate": bool(getattr(result, "awaiting_gate", False)),
+                "pending_gate": getattr(result, "pending_gate", None),
                 "message": result.message,
                 "report_paths": result.state.get("report_paths", {}),
                 "artifacts": len(result.state.get("artifacts") or []),
@@ -631,8 +635,10 @@ def _report(result: runner.RunResult, as_json: bool) -> int:
     else:
         if result.message:
             print(result.message, file=sys.stderr)
+        if getattr(result, "awaiting_gate", False) and result.pending_gate:
+            print(f"待放行门禁：{result.pending_gate.get('kind', '')}｜问题：{result.pending_gate.get('question', '')}")
         print(f"thread_id={result.thread_id} 退出码={result.exit_code} "
-              f"{'（阻断）' if result.blocked else ''}")
+              f"{'（门禁暂停）' if result.awaiting_gate else ('（阻断）' if result.blocked else '')}")
         for kind, path in (result.state.get("report_paths") or {}).items():
             print(f"  {kind}: {path}")
         artifacts = result.state.get("artifacts") or []
@@ -716,15 +722,77 @@ def cmd_resume(args: argparse.Namespace) -> int:
         args.force = True
 
     try:
+        gate_answer = _gate_answer_from_args(args)
+    except ValueError as exc:
+        print(f"[resume] 门禁答复参数不合法：{exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if gate_answer is not None and getattr(args, "redo_report", False):
+        print("[resume] --redo-report 与门禁答复不能同时使用", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
         ctx = _build_context(args, settings, mode="resume")
     except (runner.UsageError, ModelConfigError) as exc:
         print(f"[resume] {exc}", file=sys.stderr)
         return EXIT_USAGE
 
     result = runner.execute(
-        ctx, thread_id=thread_id, resume=True, redo_report=bool(getattr(args, "redo_report", False))
+        ctx,
+        thread_id=thread_id,
+        resume=True,
+        redo_report=bool(getattr(args, "redo_report", False)),
+        gate_answer=gate_answer,
     )
     return _report(result, bool(args.json))
+
+
+def _parse_answer_pairs(pairs: list[str] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pair in pairs or []:
+        if "=" not in str(pair):
+            raise ValueError(f"--answer 需要写成 歧义项=选定口径，收到 {pair!r}")
+        key, value = str(pair).split("=", 1)
+        if not key.strip() or not value.strip():
+            raise ValueError(f"--answer 的键和值都不能为空：{pair!r}")
+        out[key.strip()] = value.strip()
+    return out
+
+
+def _gate_answer_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    """把 CLI 门禁参数收敛成 gate_answer；完全没给门禁参数时返回 None。"""
+    raw_json = getattr(args, "gate_answer", None)
+    decision = getattr(args, "decision", None)
+    rationale = getattr(args, "rationale", None)
+    pairs = getattr(args, "gate_options", None)
+    if not any([raw_json, decision, rationale, pairs]):
+        return None
+    answers = _parse_answer_pairs(pairs)
+    if raw_json:
+        try:
+            data = json.loads(raw_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"--gate-answer 不是合法 JSON：{exc.msg}") from exc
+        if not isinstance(data, dict):
+            raise ValueError("--gate-answer 必须是 JSON 对象")
+        if decision:
+            data["decision"] = decision
+        if rationale:
+            data["rationale"] = rationale
+        if answers:
+            merged = dict(data.get("ambiguity_answers") or {})
+            merged.update(answers)
+            data["ambiguity_answers"] = merged
+        if not data.get("decision"):
+            raise ValueError("--gate-answer 里必须有 decision（或用 --decision 指定）")
+        return data
+    if not decision:
+        raise ValueError("给了 --rationale/--answer 时必须同时明确 --decision（approve/reject/revise）")
+    result: dict[str, Any] = {"decision": decision}
+    if rationale:
+        result["rationale"] = rationale
+    if answers:
+        result["ambiguity_answers"] = answers
+    return result
 
 
 # --------------------------------------------------------------------------- status
@@ -764,6 +832,10 @@ def _print_status(data: dict) -> None:
                   f"｜{item.get('resolved_reason') or '—'}")
     print(f"blockers：{data['blockers'] or '（无）'}")
     print(f"待确认：{data['pending_questions'] or '（无）'}")
+    if data.get("awaiting_gate"):
+        gate = data.get("pending_gate") or {}
+        print(f"人工门禁：暂停中（{gate.get('kind', '')}）｜问题：{gate.get('question', '')}")
+        print("  放行示例：resume --project <项目名> --decision approve --rationale '确认口径'")
     print(f"recursion_limit：{data['recursion_limit']}，已用 {data['recursion_used']}，余 {data['recursion_left']}")
 
 
@@ -988,13 +1060,70 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
     return cmd_audit_show(args, replay=True)
 
 
-# --------------------------------------------------------------------------- P3 占位
+# --------------------------------------------------------------------------- gate（M2-lite）
 
 
-def cmd_not_implemented(args: argparse.Namespace) -> int:
-    print(f"[{args.command}] P3 未实现：门禁（interrupt + gates 表 + 放行权）在 P3 落地。", file=sys.stderr)
-    print("         P1 只有 run / resume / status 三个入口。", file=sys.stderr)
-    return EXIT_USAGE
+def cmd_gate(args: argparse.Namespace) -> int:
+    """查看当前挂起的门禁与历史；给 --decision 等参数时提交人工答复并续跑。"""
+    answer_flags = any([
+        getattr(args, "gate_answer", None),
+        getattr(args, "decision", None),
+        getattr(args, "rationale", None),
+        getattr(args, "gate_options", None),
+    ])
+    if answer_flags:
+        args.redo_report = False
+        return cmd_resume(args)
+
+    settings = load_settings(getattr(args, "settings", None))
+    state_dir = resolve_state_dir(args, settings)
+    if not args.project:
+        print("[gate] 需要 --project 项目名", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        store = checkpointer.open_store(state_dir)
+        try:
+            thread_id = runner.find_thread(store, args.project)
+        finally:
+            store.close()
+    except checkpointer.CheckpointError as exc:
+        print(f"[gate] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    if not thread_id:
+        print(f"[gate] 找不到 {args.project} 的存档（{state_dir}）", file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        data = runner.status_dict(thread_id, state_dir=state_dir)
+    except checkpointer.CheckpointError as exc:
+        print(f"[gate] {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    out = {
+        "thread_id": thread_id,
+        "awaiting_gate": data.get("awaiting_gate", False),
+        "pending_gate": data.get("pending_gate"),
+        "gates": data.get("gates") or [],
+        "finished": data.get("finished", False),
+        "blocked": data.get("blocked", False),
+    }
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        if out["awaiting_gate"] and out["pending_gate"]:
+            gate = out["pending_gate"]
+            print(f"当前挂起门禁：{gate.get('kind', '')}（gate_id={gate.get('gate_id', '')}）")
+            print(f"  问题：{gate.get('question', '')}")
+            if gate.get("evidence"):
+                print(f"  依据：{gate.get('evidence')}")
+            print(f"  建议：{gate.get('recommendation', '')}")
+            print("  答复方式：resume --decision approve|reject|revise --rationale '...' [--answer 项=值]")
+        else:
+            print("当前没有挂起的人工门禁。")
+        if out["gates"]:
+            print("历史门禁记录：")
+            for item in out["gates"]:
+                print(f"  - {item.get('gate_id')}｜结论={item.get('answer') or '—'}｜轮次={item.get('round', 1)}")
+    return EXIT_OK
 
 
 # --------------------------------------------------------------------------- 入口
@@ -1059,6 +1188,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resume.add_argument("--force", action="store_true")
     resume.add_argument("--json", action="store_true")
+    resume.add_argument("--decision", help="人工门禁决定：approve（放行）/ reject（拒绝终止）/ revise（修改后重过门禁）")
+    resume.add_argument("--rationale", help="人工放行/拒绝的理由说明")
+    resume.add_argument(
+        "--answer", dest="gate_options", action="append", default=None,
+        metavar="歧义项=口径", help="指定歧义项的选定口径（可重复传多次）",
+    )
+    resume.add_argument("--gate-answer", help="完整门禁答复 JSON 对象字符串（高级用法）")
 
     status = sub.add_parser("status", help="看存档状态（只读）")
     status.add_argument("--project")
@@ -1088,7 +1224,20 @@ def build_parser() -> argparse.ArgumentParser:
     smoke.add_argument("--provider", help="覆盖 provider（默认取环境变量或 models.toml）")
     smoke.add_argument("--json", action="store_true", help="JSON 输出")
 
-    sub.add_parser("gate", help="P3 未实现")
+    gate = sub.add_parser("gate", help="查看当前挂起的人工门禁（只读），或携带 --decision 提交门禁答复并续跑")
+    gate.add_argument("--project", required=False)
+    gate.add_argument("--root")
+    gate.add_argument("--type", choices=PROJECT_TYPES)
+    gate.add_argument("--provider")
+    gate.add_argument("--script")
+    gate.add_argument("--refs")
+    gate.add_argument("--reference", help="参考项目目录（终审的期望交付清单来源）")
+    gate.add_argument("--force", action="store_true")
+    gate.add_argument("--json", action="store_true")
+    gate.add_argument("--decision", help="approve / reject / revise")
+    gate.add_argument("--rationale", help="放行/拒绝理由")
+    gate.add_argument("--answer", dest="gate_options", action="append", default=None, metavar="歧义项=口径")
+    gate.add_argument("--gate-answer", help="完整门禁答复 JSON 对象字符串")
 
     return parser
 
@@ -1126,7 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.model_command == "smoke":
             return cmd_model_smoke(args)
     if args.command == "gate":
-        return cmd_not_implemented(args)
+        return cmd_gate(args)
     parser.error("未知命令")
     return EXIT_USAGE
 

@@ -9,12 +9,14 @@ P2 起主图多两个节点（audit_step / audit_final），它们内部各自�
 
 from __future__ import annotations
 
-GRAPH_VERSION = "p2-audit-loop"
+GRAPH_VERSION = "m2-lite-gates"
 
 # 名字 → (可导入路径, 性质)
 NODES: dict[str, tuple[str, str]] = {
     "on_run_start": ("bioinfo_team.nodes.start:on_run_start", "确定性"),
     "requirement_parse": ("bioinfo_team.nodes.requirement:requirement_parse", "LLM"),
+    "requirement_gate": ("bioinfo_team.nodes.gate:requirement_gate", "确定性"),
+    "doubt_gate": ("bioinfo_team.nodes.gate:doubt_gate", "确定性"),
     "plan_stages": ("bioinfo_team.nodes.planning:plan_stages", "LLM"),
     "dispatch": ("bioinfo_team.nodes.dispatch:dispatch", "确定性"),
     "executor": ("bioinfo_team.nodes.executor:executor", "LLM"),
@@ -32,7 +34,7 @@ END_NODES = ("write_report", "mark_blocked")
 # 固定边（源, 目标, 说明）
 EDGES: list[tuple[str, str, str]] = [
     ("on_run_start", "requirement_parse", "固定边"),
-    ("requirement_parse", "plan_stages", "固定边"),
+    ("requirement_parse", "requirement_gate", "固定边"),
     ("plan_stages", "dispatch", "固定边"),
     ("dispatch", "executor", "固定边"),
     ("executor", "validate_handoff", "固定边"),
@@ -42,6 +44,12 @@ EDGES: list[tuple[str, str, str]] = [
 
 # 条件边（源, 目标, 条件说明）
 CONDITIONAL_EDGES: list[tuple[str, str, str]] = [
+    ("requirement_gate", "doubt_gate", "放行 / 无歧义直通"),
+    ("requirement_gate", "requirement_gate", "revise 后仍有剩余歧义再问"),
+    ("requirement_gate", "mark_blocked", "reject 拒绝放行 / 超门禁轮数"),
+    ("doubt_gate", "plan_stages", "无疑点 / 疑点已放行"),
+    ("doubt_gate", "doubt_gate", "还有下一条疑点请求"),
+    ("doubt_gate", "mark_blocked", "reject 拒绝放行"),
     ("validate_handoff", "audit_step", "ok（先审再放行）"),
     ("validate_handoff", "executor", "missing 且 round<2（回炉，带 missing）"),
     ("validate_handoff", "mark_blocked", "missing 且 round>=2"),

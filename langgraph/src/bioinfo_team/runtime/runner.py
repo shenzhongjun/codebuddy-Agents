@@ -250,6 +250,8 @@ class RunResult:
     message: str = ""
     llm_calls: list[dict[str, Any]] = field(default_factory=list)
     llm_budget: int = 0
+    awaiting_gate: bool = False
+    pending_gate: dict[str, Any] | None = None
 
 
 def _llm_calls(ctx: RunContext) -> list[dict[str, Any]]:
@@ -278,22 +280,84 @@ def _result_from_state(thread_id: str, values: dict[str, Any], message: str = ""
     )
 
 
-def is_finished(values: dict[str, Any] | None) -> bool:
-    """是否走到终点。
+EXIT_GATE_PAUSED = 3
 
-    不用 `snapshot.next` 判断：硬崩溃（os._exit）之后 langgraph 的最后一格 checkpoint 里
-    `next` 是空的，但流程并没有走完。用我们自己的语义判断最可靠——只有终节点
-    （write_report / mark_blocked）才会写 `report_paths["工作报告"]`。
+
+def is_finished(values: dict[str, Any] | None) -> bool:
+    """是否走到终点节点（write_report 或 mark_blocked 写出的工作报告都在 `report_paths`）。
+
+    注意：`mark_blocked` 也会写 `report_paths["工作报告"]`，所以“已完成”与“业务阻断收工”
+    要再用 `is_blocked` / `final_verdict` / 报告路径区分；门禁 interrupt 暂停时不写工作报告，
+    且 checkpoint 的 `snapshot.interrupts` 非空（见 `_interrupt_payloads`）。
     """
     return "工作报告" in ((values or {}).get("report_paths") or {})
 
 
-def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool = False) -> RunResult:
+def _terminal_blocked(values: dict[str, Any]) -> bool:
+    """走到了终点（有工作报告）但属于业务阻断/失败收工，而不是正常完成。"""
+    if not is_finished(values):
+        return False
+    report = str(((values.get("report_paths") or {}).get("工作报告")) or "")
+    if "工作报告-未完成" in report:
+        return True
+    runtime = values.get("stage_runtime") or {}
+    return bool(is_blocked(values)) and runtime.get("status") == "blocked"
+
+
+def _interrupt_payloads(snapshot: Any) -> list[dict[str, Any]]:
+    payloads: list[dict[str, Any]] = []
+    for item in (getattr(snapshot, "interrupts", None) or ()):
+        value = getattr(item, "value", item)
+        if isinstance(value, dict):
+            payloads.append(dict(value))
+        else:
+            payloads.append({"question": str(value)})
+    return payloads
+
+
+def _gate_paused_result(thread_id: str, final: dict[str, Any], payloads: list[dict[str, Any]]) -> RunResult:
+    first = payloads[0] if payloads else {}
+    kind = str(first.get("kind") or "人工门禁")
+    return RunResult(
+        exit_code=EXIT_GATE_PAUSED,
+        thread_id=thread_id,
+        state=final,
+        blocked=False,
+        awaiting_gate=True,
+        pending_gate=first or None,
+        message=(
+            f"已在人工门禁（{kind}）暂停，等待用户放行；"
+            f"请用 `resume --project <名> --decision approve|reject|revise [--rationale ...] [--answer 项=值]` 续跑"
+        ),
+    )
+
+
+def execute(
+    ctx: RunContext,
+    *,
+    thread_id: str,
+    resume: bool,
+    redo_report: bool = False,
+    gate_answer: dict[str, Any] | None = None,
+) -> RunResult:
     """跑（或续跑）主图。所有失败都转成明确退出码，不吞异常。
 
-    `redo_report=True`：只重写收工报告（把 `report_paths["工作报告"]` 摘掉再续跑），
-    不重跑任何阶段——P1.6 只补小结用。
+    - 人工门禁暂停（checkpoint 有 interrupts）时：普通 `resume`（不带 gate_answer）拒绝放行（退出码 2）；
+      带 `gate_answer` 时用 `Command(resume=...)` 从门禁节点恢复；不在门禁暂停时给 gate_answer 也拒绝（退出码 2）。
+    - 基础设施异常（如 TransientModelError）在节点边界抛出 → 退出码 1、保留 checkpoint，普通 resume 可续跑。
+    - 业务阻断（mark_blocked 已写 `工作报告-未完成.md`）到达终点：普通 `resume` 返回退出码 1，不伪装成已完成。
     """
+    from langgraph.types import Command
+
+    from ..nodes.gate import normalize_gate_answer
+
+    norm_answer: dict[str, Any] | None = None
+    if gate_answer is not None:
+        try:
+            norm_answer = normalize_gate_answer(gate_answer)
+        except ValueError as exc:
+            return RunResult(2, thread_id, message=f"门禁答复不合法：{exc}")
+
     try:
         store = checkpointer.open_store(ctx.state_dir)
     except checkpointer.CheckpointError as exc:
@@ -303,30 +367,68 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
         graph = graph_main.build_graph(ctx=ctx, checkpointer=store.saver)
         config = _config(thread_id)
         snapshot = graph.get_state(config)
-        has_state = bool(snapshot.values)
+        values = dict(snapshot.values or {})
+        has_state = bool(values)
         # NF-5：v2/v3 旧存档没有 run.instance —— 生成一次并**立即写回**，后续 resume 复用同一个
-        run_info = dict((snapshot.values or {}).get("run") or {})
-        if has_state and not str(run_info.get("instance", "") or ""):
+        run_info = dict((values or {}).get("run") or {})
+        # 注意：update_state 会生成新 checkpoint 并清掉 snapshot.interrupts，
+        # 所以门禁挂起期间绝不做迁移写入（M2 起的新门禁 thread 本来就有 run.instance）。
+        prior_payloads = _interrupt_payloads(snapshot)
+        if has_state and not prior_payloads and not str(run_info.get("instance", "") or ""):
             migrated = uuid.uuid4().hex[:16]
             graph.update_state(config, {"run": {**run_info, "instance": migrated}})
             snapshot = graph.get_state(config)
-        finished = is_finished(dict(snapshot.values or {}))
+            values = dict(snapshot.values or {})
+        payloads = _interrupt_payloads(snapshot)
+        awaiting = bool(payloads)
+        finished = is_finished(values) and not awaiting
 
+        invoke_input: Any = None
         if resume:
             if not has_state:
                 return RunResult(2, thread_id, message=f"thread {thread_id} 没有存档，无法续跑；先跑 run")
-            if finished and redo_report:
+            if awaiting:
+                if norm_answer is None:
+                    first_kind = str(payloads[0].get("kind") or "人工门禁")
+                    return RunResult(
+                        2,
+                        thread_id,
+                        state=values,
+                        awaiting_gate=True,
+                        pending_gate=payloads[0],
+                        message=(
+                            f"当前停在人工门禁（{first_kind}），普通 resume 不放行门禁；"
+                            f"请明确给 --decision approve|reject|revise（或 --gate-answer JSON）后再续跑"
+                        ),
+                    )
+                invoke_input = Command(resume=norm_answer)
+            elif norm_answer is not None:
+                return RunResult(
+                    2,
+                    thread_id,
+                    state=values,
+                    message="当前不在人工门禁暂停状态，拒绝提交门禁答复（防止把答复误投给异常恢复分支）",
+                )
+            elif finished and redo_report:
                 # 只把"工作报告"这条记录摘掉，让路由器重新走到 write_report；阶段游标不动
-                paths = dict((snapshot.values or {}).get("report_paths") or {})
+                paths = dict((values or {}).get("report_paths") or {})
                 paths.pop("工作报告", None)
                 # as_node 用 next_stage：它的条件边会重新判成 write_report，于是只重跑这一格
                 graph.update_state(config, {"report_paths": paths}, as_node="next_stage")
                 ctx.force = True
             elif finished:
+                if _terminal_blocked(values):
+                    return _result_from_state(
+                        thread_id,
+                        values,
+                        message="该 thread 已因业务阻断到达终点，普通 resume 不绕过业务阻断（请处理阻断原因后 --new-run 新跑）",
+                    )
                 return _result_from_state(
-                    thread_id, dict(snapshot.values), message="该 thread 已经跑完，无需续跑（要重跑请 --new-run）"
+                    thread_id, values, message="该 thread 已经跑完，无需续跑（要重跑请 --new-run）"
                 )
         else:
+            if norm_answer is not None:
+                return RunResult(2, thread_id, message="run 不支持直接携带门禁答复；门禁暂停后请用 resume")
             if has_state and not finished:
                 return RunResult(
                     2,
@@ -346,17 +448,17 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
         ctx.parent_thread = thread_id
         ctx.run_no = checkpointer.run_no_of(thread_id)
         if not ctx.run_instance:
-            prior_token = str(((snapshot.values or {}).get("run") or {}).get("instance") or "")
+            prior_token = str((values.get("run") or {}).get("instance") or "")
             ctx.run_instance = prior_token or uuid.uuid4().hex[:16]
         try:
             if resume:
-                graph.invoke(None, config)
+                graph.invoke(invoke_input, config)
             else:
                 graph.invoke({"blockers": []}, config)
         except ModelConfigError as exc:
             return _attach_llm(ctx, RunResult(2, thread_id, message=str(exc)))
         except ModelError as exc:
-            return _attach_llm(ctx, RunResult(1, thread_id, message=f"模型节点失败：{exc}"))
+            return _attach_llm(ctx, RunResult(1, thread_id, message=f"模型节点失败：{type(exc).__name__}：{exc}"))
         except Exception as exc:  # noqa: BLE001 - 递归超限、存档异常等都要变成可见失败
             name = type(exc).__name__
             if name == "GraphRecursionError":
@@ -368,7 +470,12 @@ def execute(ctx: RunContext, *, thread_id: str, resume: bool, redo_report: bool 
             return _attach_llm(ctx, RunResult(1, thread_id, message=f"{name}：{exc}"))
 
         final = graph.get_state(config)
-        result = _result_from_state(thread_id, dict(final.values or {}))
+        final_values = dict(final.values or {})
+        final_payloads = _interrupt_payloads(final)
+        if final_payloads:
+            result = _gate_paused_result(thread_id, final_values, final_payloads)
+            return _attach_llm(ctx, result)
+        result = _result_from_state(thread_id, final_values)
         return _attach_llm(ctx, result)
     except checkpointer.CheckpointError as exc:
         return RunResult(1, thread_id, message=str(exc))
@@ -432,6 +539,7 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
         config = _config(thread_id)
         snapshot = graph.get_state(config)
         values = dict(snapshot.values or {})
+        gate_payloads = _interrupt_payloads(snapshot)
         checkpoints = checkpointer.count_checkpoints(store.saver, config)
     finally:
         store.close()
@@ -474,8 +582,11 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
     used = max(0, checkpoints - 1)
     metadata = snapshot.metadata or {}
     writes = sorted((metadata.get("writes") or {}).keys())
-    finished = is_finished(values)
-    if writes:
+    awaiting_gate = bool(gate_payloads)
+    finished = is_finished(values) and not awaiting_gate
+    if awaiting_gate:
+        last_node = f"门禁暂停:{gate_payloads[0].get('kind', '')}"
+    elif writes:
         last_node = ",".join(writes)
     elif not values:
         last_node = "（无存档）"
@@ -500,6 +611,9 @@ def status_dict(thread_id: str, *, state_dir: str | Path) -> dict[str, Any]:
         "run_no": checkpointer.run_no_of(thread_id),
         "has_state": bool(values),
         "finished": finished,
+        "awaiting_gate": awaiting_gate,
+        "pending_gate": gate_payloads[0] if gate_payloads else None,
+        "gates": values.get("gates") or [],
         "mode": run.get("mode", ""),
         "provider": run.get("provider", ""),
         "checkpoints": checkpoints,
