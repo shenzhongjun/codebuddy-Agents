@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ..models.base import ModelRaised
@@ -46,8 +47,26 @@ STOP_RULE_PREFIXES = (
     "sed_",
 )
 
+# M3 试点工具参数/业务规则拒绝发生在写盘或投递前（零副作用），回灌给模型改正后继续
+PILOT_RETRYABLE_RULES = frozenset({
+    "pilot_write_rule",
+    "pilot_write_conflict",
+    "pilot_arg_rule",
+    "skill_path_rule",
+    "skill_not_found",
+    "job_submit_failed",
+    "job_failed",
+    "job_wait_timeout",
+    "pilot_rscript_path",
+    "pilot_script_not_approved",
+    "pilot_script_not_found",
+    "pilot_sbatch_flag",
+})
+
 
 def _should_stop(rule: str, *, tool_name: str = "") -> bool:
+    if rule in PILOT_RETRYABLE_RULES:
+        return False
     # shell.run 的这几类拒绝都在 subprocess 启动前触发、零副作用；允许模型改用 fs.read 或写报告。
     if tool_name == "shell.run" and (
         rule in SHELL_RETRYABLE_DENY_RULES or rule.startswith(SHELL_RETRYABLE_DENY_PREFIXES)
@@ -171,6 +190,76 @@ def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     }
 
 
+def _pilot_try_fallback_report(
+    ctx: Any,
+    stage_id: str,
+    round_no: int,
+    pilot_cfg: Any,
+    jobs_by_id: dict[str, dict[str, Any]],
+    artifacts: list[dict[str, Any]],
+) -> bool:
+    from pathlib import Path
+
+    from ..policy import paths as path_policy
+    from ..policy import pilot as pilot_mod
+    from ..tools import jobs as jobs_mod
+    from ..tools import pilot as tools_pilot
+    from ..tools import reports as reports_mod
+
+    root = Path(str(ctx.project_root)).resolve()
+    lines_table: list[str] = []
+    for rel, exp in pilot_cfg.expected_line_map().items():
+        p = (root / rel).resolve()
+        try:
+            p.relative_to(root)
+        except ValueError:
+            return False
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+        actual = pilot_mod.count_lines(p)
+        if actual != int(exp):
+            return False
+        lines_table.append(f"| `{rel}` | {actual} |")
+
+    sample_file = root / "sample_info.txt"
+    if not sample_file.is_file():
+        return False
+    expected_rows = pilot_mod.sample_rows_from_xlsx(root)
+    err = tools_pilot.validate_sample_info_tsv(sample_file.read_text(encoding="utf-8"), expected_rows)
+    if err:
+        return False
+
+    completed_ids: list[str] = []
+    for jid in sorted(jobs_by_id):
+        state_now, exit_code = jobs_mod._job_status(jid)
+        if state_now == "COMPLETED" and str(exit_code or "").split(":")[0].strip() in ("0", ""):
+            completed_ids.append(jid)
+    if not completed_ids:
+        return False
+
+    run_no = int(getattr(ctx, "run_no", 1) or 1)
+    rel_report = path_policy.stage_report_path(stage_id, round_no, run_no)
+    body = (
+        f"# 阶段报告：{stage_id}\n\n"
+        f"- 状态：流程已完工（SLURM 作业 `{', '.join(completed_ids)}` 经 sacct 复核为 `COMPLETED`、退出码 0）。\n"
+        f"- 快照脚本：`{pilot_cfg.snapshot_rel}`；`project_id={pilot_cfg.project_id}`；比较组："
+        + "、".join(f"{c}/{k}" for c, k in pilot_cfg.comparisons) + "\n"
+        f"- 交付目录：`{pilot_cfg.out_root}/`；样本表：`sample_info.txt`。\n"
+        "- 生成说明：本报告由框架在执行体已完成投递跑数、但未在轮数预算内调用 reports.write 时，"
+        "按 sacct 与磁盘实测行数自动生成。以下行数均为框架实测，后续交接对账与独立审核照常复算。\n\n"
+        "| 文件 | 实测行数 |\n| --- | --- |\n" + "\n".join(lines_table) + "\n"
+    )
+    try:
+        artifact, _skipped = reports_mod.write_text(
+            root, rel_report, body, produced_by="executor", kind="报告",
+            force=bool(getattr(ctx, "force", False)),
+        )
+    except (OSError, RuntimeError):
+        return False
+    artifacts.append(artifact)
+    return True
+
+
 def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     if getattr(ctx, "executor_fixed", False):
         return _fixed_plan(state, ctx)
@@ -186,31 +275,47 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     ctx.current_stage = stage_id
     ctx.current_round = round_no
 
+    profile_name = str(getattr(ctx, "executor_profile", "") or "executor")
+    pilot_cfg = getattr(ctx, "pilot_config", None)
     tool_specs = [
         {"name": spec.id, "description": spec.description, "params": spec.params}
-        for spec in registry.tools_for("executor")
+        for spec in registry.tools_for(profile_name)
     ]
     view_state = dict(state)
     view_state["stage_runtime"] = {**runtime, "round": round_no, "status": "running"}
-    view = projection.executor_view(view_state)
+    view = projection.executor_view(view_state, pilot=pilot_cfg)
 
     transcript: list[dict[str, Any]] = []
     calls: list[dict[str, Any]] = []
     artifacts: list[dict[str, Any]] = []
     shell_entries: list[dict[str, Any]] = []
+    jobs_by_id: dict[str, dict[str, Any]] = {
+        str(j.get("job_id")): dict(j) for j in (state.get("jobs") or []) if j.get("job_id")
+    }
+
     deviations: list[str] = []
     steps: list[str] = []
     blockers: list[str] = []
     blocked_here = False
+    empty_streak = 0
+    max_turns = (
+        int(os.environ.get("BIOINFO_TEAM_EXECUTOR_MAX_TURNS", str(EXECUTOR_MAX_TURNS)))
+        if pilot_cfg is not None else EXECUTOR_MAX_TURNS
+    )
 
-    for turn in range(1, EXECUTOR_MAX_TURNS + 1):
+    for turn in range(1, max_turns + 1):
         turn_view = dict(view)
         turn_view["loop_turn"] = turn
-        turn_view["loop_max_turns"] = EXECUTOR_MAX_TURNS
-        if turn == EXECUTOR_MAX_TURNS:
+        turn_view["loop_max_turns"] = max_turns
+        if turn == max_turns:
             turn_view["final_turn_instruction"] = (
                 "这是最后一轮工具调用：若当前阶段报告还没写出，本轮必须调用 reports.write；不要再去列目录。"
             )
+            if pilot_cfg is not None:
+                turn_view["final_turn_instruction"] = (
+                    "这是最后一轮工具调用：若 SLURM 作业仍在跑请调 job.wait；若已有终态结果且阶段报告未写，"
+                    "本轮必须调用 reports.write 写当前阶段报告（只传 content），不要再去列目录。"
+                )
         response, call = model_turn(
             ctx,
             node="executor",
@@ -220,6 +325,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             round_no=round_no,
             turn=turn,
             tools=tool_specs,
+            max_tokens=(16000 if pilot_cfg is not None else None),
             extra_messages=transcript,
         )
         calls.append(call)
@@ -232,18 +338,36 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             break
 
         if not response.tool_calls:
+            if pilot_cfg is not None and empty_streak < 2:
+                empty_streak += 1
+                transcript.append({
+                    "role": "user",
+                    "content": (
+                        "上一轮没有调用任何工具（可能是只思考未出正文）。现在请直接发起工具调用推进下一步："
+                        "写投递脚本用 workspace.write，投作业用 job.submit(script=...)，等作业用 job.wait(job_id=...)，"
+                        "写阶段报告用 reports.write(content=...)。"
+                    ),
+                })
+                continue
             break
+        empty_streak = 0
 
         stop_now = False
         tool_texts: list[str] = []
         for item in response.tool_calls:
             name = str(item.get("name", ""))
             args = item.get("args", {}) or {}
-            result = registry.execute(name, args, ctx, "executor")
+            result = registry.execute(name, args, ctx, profile_name)
             if "shell_log" in result.data:
                 shell_entries.append(result.data["shell_log"])
             if "artifact" in result.data:
                 artifacts.append(result.data["artifact"])
+            if isinstance(result.data.get("job"), dict):
+                job_info = result.data["job"]
+                jid = str(job_info.get("job_id") or "")
+                if jid:
+                    merged_job = {**jobs_by_id.get(jid, {}), **{k: v for k, v in job_info.items() if v not in ("", None)}}
+                    jobs_by_id[jid] = merged_job
             if not result.ok:
                 deviations.append(f"{name}:{result.rule}")
                 if _should_stop(result.rule, tool_name=name):
@@ -261,6 +385,15 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             blockers.append(f"executor:max_turns:{stage_id}")
             blocked_here = True
 
+    # pilot 兜底：R 流程已 COMPLETED 且交付物行数与样本表全部实测达标，但模型因做额外只读检查耗尽轮数
+    # 未写阶段报告时，由框架按实测数据补写事实性报告；交接对账与独立审核照常执行，不代替审核。
+    if pilot_cfg is not None and not any(item.get("kind") == "报告" for item in artifacts):
+        if _pilot_try_fallback_report(ctx, stage_id, round_no, pilot_cfg, jobs_by_id, artifacts):
+            max_b = f"executor:max_turns:{stage_id}"
+            blockers[:] = [b for b in blockers if b != max_b]
+            if not blockers:
+                blocked_here = False
+
     claims = dict(state.get("executor_claims") or {})
     claims[stage_id] = {
         "abs_paths": [item["path"] for item in artifacts][:20],
@@ -273,7 +406,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "open_issues": blockers[:20],
     }
 
-    return {
+    out = {
         "stage_runtime": {
             "stage_id": stage_id,
             "round": round_no,
@@ -287,3 +420,6 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "blockers": blockers,
         "report_paths": _report_paths(state, stage_id, round_no, artifacts),
     }
+    if jobs_by_id:
+        out["jobs"] = list(jobs_by_id.values())
+    return out

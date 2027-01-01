@@ -76,7 +76,8 @@ def run(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
 
     cmd = str(args.get("cmd", "") or "").strip()
     root = Path(ctx.project_root).resolve()
-    decision = cmd_policy.check_shell(cmd, root, mode)
+    pilot_cfg = getattr(ctx, "pilot_config", None) if mode == "pilot" else None
+    decision = cmd_policy.check_shell(cmd, root, mode, pilot_cfg=pilot_cfg)
     if not decision.allowed:
         entry = {
             "cmd": cmd,
@@ -87,6 +88,7 @@ def run(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
         }
         return ToolResult(False, text="命令被拒绝", data={"shell_log": entry}, error=decision.reason, rule=decision.rule)
 
+    timeout_s = int(getattr(pilot_cfg, "shell_timeout_s", TIMEOUT_S)) if pilot_cfg is not None else TIMEOUT_S
     try:
         completed = subprocess.run(  # noqa: S602 - 已过白名单与路径检查
             cmd,
@@ -94,7 +96,7 @@ def run(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
             cwd=decision.cwd or str(root),
             capture_output=True,
             text=True,
-            timeout=TIMEOUT_S,
+            timeout=timeout_s,
             env=_clean_env(),
             check=False,
         )
@@ -104,7 +106,7 @@ def run(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolResult:
             "exit_code": -2,
             "stdout_path": None,
             "stdout_sha256": None,
-            "stdout_head": [f"超时 {TIMEOUT_S}s"],
+            "stdout_head": [f"超时 {timeout_s}s"],
         }
         return ToolResult(False, text="命令超时", data={"shell_log": entry}, error="timeout", rule="timeout")
     except OSError as exc:

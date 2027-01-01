@@ -127,6 +127,8 @@ def findings_from(diff: dict[str, Any]) -> list[str]:
         out.append(f"文件 0 字节：{rel}")
     for rel in diff.get("unreadable", []):
         out.append(f"文件不可读：{rel}")
+    for item in diff.get("mismatch", []):
+        out.append(f"数值与已知基线不符：{item}")
     for note in diff.get("notes", []):
         out.append(f"清单异常：{note}")
     return out

@@ -88,6 +88,8 @@ class RunContext:
     run_instance: str = ""
     candidate_refs: list[str] | None = None
     executor_fixed: bool = False
+    executor_profile: str = "executor"
+    pilot_config: Any = None
     json_retries: int = 1
     # P2：参考项目目录（终审的期望交付清单来源）与 [audit] 配置
     reference_dir: str = ""
@@ -126,10 +128,38 @@ class RunContext:
         executor_fixed: bool | None = None,
         reference_dir: str | Path | None = None,
         audit_settings: dict[str, Any] | None = None,
+        pilot_config_path: str | Path | None = None,
     ) -> "RunContext":
+        import tomllib as _tomllib
+
+        from ..policy import pilot as pilot_mod
+
         root = Path(project_root).expanduser().resolve()
         if not root.is_dir():
             raise UsageError(f"项目根不存在或不是目录：{root}")
+        pilot_cfg = None
+        pilot_path = pilot_mod.resolve_pilot_config_path(pilot_config_path)
+        if pilot_path is not None:
+            if not pilot_path.is_file():
+                raise UsageError(f"pilot 配置文件不存在：{pilot_path}")
+            try:
+                pilot_cfg = pilot_mod.load_pilot_config(pilot_path)
+            except (ValueError, KeyError) as exc:
+                raise UsageError(f"pilot 配置无效：{exc}") from exc
+
+        resolved_manifest = Path(manifest_path).expanduser() if manifest_path else None
+        manifest_tools_profile = "executor"
+        if resolved_manifest is not None and resolved_manifest.is_file():
+            try:
+                manifest_data = _tomllib.loads(resolved_manifest.read_bytes().decode("utf-8"))
+                manifest_tools_profile = str(
+                    ((manifest_data.get("roles") or {}).get("executor") or {}).get("tools_profile") or "executor"
+                )
+            except Exception:
+                manifest_tools_profile = "executor"
+        env_exec_profile = os.environ.get("BIOINFO_TEAM_EXECUTOR_PROFILE", "").strip()
+        executor_profile = "executor_pilot" if pilot_cfg is not None else (env_exec_profile or manifest_tools_profile)
+
         resolved = model_registry.resolve_model(provider, script_path=script_path)
         model = resolved.build()  # mock 缺剧本/假钟、真 provider 缺 model/key 都在这里报
         # M0 起放开真模型：原来的"P2 不接真审核"总闸已移除。
@@ -142,6 +172,9 @@ class RunContext:
         fixed = (resolved.provider != model_registry.MOCK_PROVIDER) if executor_fixed is None else bool(executor_fixed)
         if fixed_env:
             fixed = fixed_env not in ("0", "false", "no")
+        elif pilot_cfg is not None:
+            fixed = False
+        deliverable_dir = pilot_cfg.deliverable_dir if pilot_cfg is not None else str(audit.get("deliverable_dir", "deliverable") or "deliverable")
         return cls(
             project_root=root,
             project_name=project_name,
@@ -150,15 +183,17 @@ class RunContext:
             fake_now=resolved.fake_now,
             state_dir=Path(state_dir).expanduser(),
             repo_root=Path(repo_root).expanduser().resolve(),
-            manifest_path=Path(manifest_path).expanduser() if manifest_path else None,
+            manifest_path=resolved_manifest,
             model=model,
             mode=mode,
             force=force,
             crash_after=crash_after,
             candidate_refs=refs,
             executor_fixed=fixed,
+            executor_profile=executor_profile,
+            pilot_config=pilot_cfg,
             reference_dir=str(Path(reference).expanduser().resolve()) if reference else "",
-            audit_deliverable_dir=str(audit.get("deliverable_dir", "deliverable") or "deliverable"),
+            audit_deliverable_dir=deliverable_dir,
             audit_max_step_rework=int(audit.get("max_step_rework", 2) or 2),
             audit_max_final_rework=int(audit.get("max_final_rework", 2) or 2),
             audit_findings_limit=int(audit.get("findings_limit", 20) or 20),
