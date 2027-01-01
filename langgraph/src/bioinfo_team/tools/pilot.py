@@ -85,8 +85,8 @@ def _snapshot(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> ToolRe
     )
 
 
-def validate_sample_info_tsv(content: str) -> str:
-    """校验 sample_info.txt 格式；返回错误信息（空串表示通过）。"""
+def validate_sample_info_tsv(content: str, expected_rows: list[dict[str, str]] | None = None) -> str:
+    """校验 sample_info.txt 格式；若提供客户端样本表期望行，行集合必须与之一致。"""
     text = (content or "").replace("\r\n", "\n")
     lines = [line for line in text.split("\n") if line.strip()]
     if len(lines) < 2:
@@ -112,6 +112,14 @@ def validate_sample_info_tsv(content: str) -> str:
             return f"sample_info.txt 芯片位置重复：{barcode}_{pos}"
         seen_names.add(name)
         seen_pos.add((barcode, pos))
+    if expected_rows:
+        got_set = {tuple(line.split("\t")) for line in lines[1:]}
+        exp_set = {
+            (r["SentrixBarcode_A"], r["SentrixPosition_A"], r["Sample_Name"], r["Sample_Group"])
+            for r in expected_rows
+        }
+        if got_set != exp_set:
+            return "sample_info.txt 的样本/位置/分组与客户样本关系表不一致（请严格使用视图给出的 sample_rows_from_client_xlsx）"
     return ""
 
 
@@ -188,7 +196,7 @@ def _write_workspace(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) ->
         return ToolResult(False, error=f"写路径解析后越出项目根：{raw!r}", rule="write_jail")
 
     if raw == "sample_info.txt":
-        err = validate_sample_info_tsv(content)
+        err = validate_sample_info_tsv(content, pilot_mod.sample_rows_from_xlsx(root) or None)
         if err:
             return ToolResult(False, error=err, rule="pilot_write_rule")
         if target.exists() and target.read_bytes() != content.encode("utf-8") and not bool(getattr(ctx, "force", False)):
