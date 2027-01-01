@@ -107,11 +107,22 @@ def tool_exchange_messages(
 
 
 def tool_result_text(name: str, result: Any, *, max_content: int = 2000) -> str:
-    """给模型看的工具结果：fs.read 附正文；其余用 digest（shell digest 已含前 3 行 stdout）。"""
+    """给模型看的工具结果：fs.read / skill.read 附正文；shell.run 附多行输出；其余用 digest。"""
     body = result.data.get("content") if isinstance(getattr(result, "data", None), dict) else None
     if result.ok and name == "fs.read" and body is not None:
         flag = "已截断" if result.data.get("truncated") else "完整"
         return f"{result.digest()}\n正文（{flag}）：\n{str(body)[:max_content]}"
+    if result.ok and name == "skill.read" and body is not None:
+        flag = "已截断" if result.data.get("truncated") else "完整"
+        return f"{result.digest()}\n正文（{flag}）：\n{str(body)[:max(max_content, 8000)]}"
+    data = result.data if isinstance(getattr(result, "data", None), dict) else {}
+    if name == "shell.run" and data.get("shell_log"):
+        head = list(data["shell_log"].get("stdout_head") or [])[:15]
+        err_head = list(data.get("stderr_head") or [])[:5]
+        extra = ("\n".join(head)) if head else ""
+        if err_head:
+            extra += "\n[stderr 前几行] " + " / ".join(err_head)
+        return f"{result.digest()}\n{extra}" if extra else result.digest()
     return result.digest()
 
 

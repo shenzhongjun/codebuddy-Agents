@@ -28,13 +28,13 @@ tools = ["fs.list", "fs.stat", "fs.read", "shell.run", "reports.write"]
 # 依据 ~/.codebuddy/skills/bioinfo-executor/SKILL.md §1「禁止自写代码」与 §4「投递与完工检测」：
 #   - 允许：bash/sh/sbatch/python3/Rscript <项目内已存在的脚本>、squeue/sacct 查作业；
 #   - 一律拒绝：python -c、Rscript -e、heredoc（<<）、重定向、cat >、tee、sed -i、rm/mv。
-# 注意：本档位登记不等于授权——真跑管线仍需用户逐步放行（P3 门禁落地前人工确认）。
+# 注意：本档位登记不等于授权——真跑管线需加载 RunContext.pilot_config（参数/脚本/只读目录均钉死）。
 [profiles.executor_pilot]
 label = "执行体（真实项目试点）"
 shell = "pilot"
 read_scope = "project"
 write_dirs = ["reports", "workspace"]
-tools = ["fs.list", "fs.stat", "fs.read", "shell.run", "reports.write"]
+tools = ["fs.list", "fs.stat", "fs.read", "skill.read", "pipeline.snapshot", "workspace.write", "job.submit", "job.wait", "shell.run", "reports.write"]
 
 [profiles.auditor_base]
 label = "审核1（逐步，受限只读复算）"

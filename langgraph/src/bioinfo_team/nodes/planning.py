@@ -13,6 +13,7 @@ from typing import Any
 
 from ..models.base import ModelRaised
 from ..policy import paths as path_policy
+from ..policy import pilot as pilot_mod
 from ..runtime import projection
 from ..runtime.state import max_stages_limit
 from ..tools import references, reports
@@ -60,11 +61,12 @@ def render_plan_doc(plan: dict[str, Any]) -> str:
 
 
 def plan_stages(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    pilot_cfg = getattr(ctx, "pilot_config", None)
     data, calls = model_json_turn(
         ctx,
         node="plan_stages",
         slot="supervisor",
-        view=projection.plan_view(state, getattr(ctx, "candidate_refs", None)),
+        view=projection.plan_view(state, getattr(ctx, "candidate_refs", None), pilot=pilot_cfg),
         retries=ctx.json_retries,
     )
     raw_stages = data.get("stages") if isinstance(data, dict) else None
@@ -89,7 +91,24 @@ def plan_stages(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             sid = str(stage.get("stage_id", ""))
             stage["script_paths"] = []
             stage["expected_artifacts"] = [path_policy.stage_report_path(sid)]
-        problems.extend(_stage_error(stage, str(ctx.project_root), index))
+        if pilot_cfg is not None and _valid_stage_id(stage):
+            sid = str(stage.get("stage_id", ""))
+            stage["script_paths"] = [str(pilot_cfg.source_script)]
+            pinned = ["sample_info.txt", *pilot_mod.expected_pipeline_artifacts(pilot_cfg), path_policy.stage_report_path(sid)]
+            stage["expected_artifacts"] = list(dict.fromkeys(pinned))
+            found_refs, _missing_refs = references.check_refs(
+                ctx.project_root, [str(x) for x in (stage.get("baseline_refs") or [])]
+            )
+            stage["baseline_refs"] = found_refs[:6]
+            if not stage.get("checklist"):
+                stage["checklist"] = [
+                    f"核对 sample_info.txt 样本与分组（{', '.join(f'{c}/{t}' for c, t in pilot_cfg.comparisons)}）",
+                    f"核对 {pilot_cfg.out_root}/ 下 QC 与各比较目录的 DMP/DMR 结果齐全",
+                    "核对关键结果表行数与已知基线一致",
+                ]
+            problems.extend(_stage_error({**stage, "script_paths": []}, str(ctx.project_root), index))
+        else:
+            problems.extend(_stage_error(stage, str(ctx.project_root), index))
         stages.append(
             {
                 "stage_id": str(stage.get("stage_id", "")),

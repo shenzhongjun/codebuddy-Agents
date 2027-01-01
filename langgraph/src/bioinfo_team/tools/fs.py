@@ -32,8 +32,25 @@ def _resolve(args: dict[str, Any], ctx: Any, profile: dict[str, Any]) -> tuple[P
         try:
             resolved.relative_to(base.resolve())
         except ValueError:
-            return None, ToolResult(False, error=f"读范围只限项目根，拒绝 {raw!r}", rule="read_outside_project")
+            pilot_cfg = getattr(ctx, "pilot_config", None)
+            if profile.get("shell") == "pilot" and pilot_cfg is not None:
+                in_dirs = any(
+                    _under(resolved, Path(d).expanduser().resolve())
+                    for d in getattr(pilot_cfg, "extra_read_dirs", ())
+                )
+                in_files = resolved in {Path(f).expanduser().resolve() for f in getattr(pilot_cfg, "extra_read_files", ())}
+                if in_dirs or in_files:
+                    return resolved, None
+            return None, ToolResult(False, error=f"读范围只限项目根与试点批准路径，拒绝 {raw!r}", rule="read_outside_project")
     return resolved, None
+
+
+def _under(path: Path, directory: Path) -> bool:
+    try:
+        path.relative_to(directory)
+        return True
+    except ValueError:
+        return False
 
 
 def _rel(path: Path, ctx: Any) -> str:

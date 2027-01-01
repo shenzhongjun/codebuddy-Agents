@@ -77,7 +77,7 @@ def requirement_parse(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         ctx,
         node="requirement_parse",
         slot="supervisor",
-        view=projection.requirement_view(state),
+        view=projection.requirement_view(state, pilot=getattr(ctx, "pilot_config", None)),
         retries=ctx.json_retries,
     )
     requirement = _normalize(data)

@@ -279,8 +279,117 @@ def inspect(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     }
 
 
+def _pilot_compute_diff(state: dict[str, Any], cfg: AuditContext, pilot_cfg: Any) -> dict[str, Any]:
+    """M3 试点终审确定性核对：期望交付逐文件存在/非空 + 基线行数对账 + 回执路径存在。"""
+    from ...policy import pilot as pilot_mod
+
+    root = Path(cfg.ctx.project_root).resolve()
+    raw_expected: list[str] = []
+    for item in (cfg.expected_artifacts or []):
+        text = str(item or "").strip().replace("\\", "/")
+        if not text or text.startswith(("reports/", "supervisor/")):
+            continue
+        p = Path(text)
+        if p.is_absolute():
+            try:
+                text = p.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+        if ".." in Path(text).parts:
+            continue
+        if text not in raw_expected:
+            raw_expected.append(text)
+    for rel in pilot_cfg.expected_line_map():
+        if rel not in raw_expected and not rel.startswith("sample_info.txt"):
+            raw_expected.append(rel)
+
+    present: list[str] = []
+    missing: list[str] = []
+    empty: list[str] = []
+    unreadable: list[str] = []
+    notes: list[str] = []
+    for rel in raw_expected[:diff_mod.MAX_LISTED]:
+        target = root / rel
+        if not target.exists() or target.is_dir():
+            missing.append(rel)
+            continue
+        try:
+            with open(target, "rb") as fh:
+                fh.read(1)
+            if target.stat().st_size == 0:
+                empty.append(rel)
+            else:
+                present.append(rel)
+        except OSError as exc:
+            unreadable.append(f"{rel}（{exc}）")
+
+    line_checks: list[dict[str, Any]] = []
+    mismatch: list[str] = []
+    for rel, exp_lines in pilot_cfg.expected_line_map().items():
+        target = root / rel
+        if not target.is_file() or target.stat().st_size == 0:
+            line_checks.append({"path": rel, "expected_lines": int(exp_lines), "actual_lines": -1, "ok": False})
+            if rel not in missing:
+                missing.append(rel)
+            continue
+        try:
+            actual_lines = pilot_mod.count_lines(target)
+        except OSError:
+            actual_lines = -1
+        ok = actual_lines == int(exp_lines)
+        line_checks.append({"path": rel, "expected_lines": int(exp_lines), "actual_lines": actual_lines, "ok": ok})
+        if not ok:
+            mismatch.append(f"{rel} 实际 {actual_lines} 行 != 已知正确基线 {exp_lines} 行")
+
+    result = {
+        "expected": raw_expected[:diff_mod.MAX_LISTED],
+        "actual": present[:diff_mod.MAX_LISTED],
+        "missing": missing[:diff_mod.MAX_LISTED],
+        "extra": [],
+        "empty": empty[:diff_mod.MAX_LISTED],
+        "unreadable": unreadable[:diff_mod.MAX_LISTED],
+        "mismatch": mismatch[:diff_mod.MAX_LISTED],
+        "notes": (notes + ["试点模式：只核对声明的期望交付文件，不对管线自然产出的图表/RData 做 extra 惩罚"])[:diff_mod.MAX_LISTED],
+    }
+
+    receipt: dict[str, bool] = {}
+    for rel in (cfg.claim_paths or [])[:MAX_CLAIM_PATHS]:
+        p = Path(str(rel))
+        target = p if p.is_absolute() else (root / p)
+        receipt[str(rel)] = target.is_file()
+
+    req_items = (cfg.requirement_items or [])[:30]
+    matrix: list[dict[str, str]] = [
+        {"key": str(item.get("key", "")), "value": str(item.get("value", "")), "verdict": "由模型结合取证判定", "evidence": path_policy.PLAN_DOC}
+        for item in req_items[:12]
+    ]
+    matched_lines = sum(1 for c in line_checks if c["ok"])
+    out_evidence = list(state.get("evidence") or [])
+    out_evidence.append(
+        f"框架清单级核对：期望非报告交付 {len(raw_expected)} 项、非空落地 {len(present)} 项、缺 {len(missing)} 项、空文件 {len(empty)} 项"
+    )
+    out_evidence.append(
+        f"框架基线行数核对：共 {len(line_checks)} 项，相符 {matched_lines} 项，不符 {len(line_checks) - matched_lines} 项"
+    )
+    for item in mismatch[:5]:
+        out_evidence.append(f"基线不符证据：{item}")
+    # 注意：notes 里解释性说明会触发 findings_from 的 notes 分支，试点模式把解释性说明只放 evidence，不放 notes
+    result["notes"] = [n for n in notes if n]
+
+    return {
+        "deliverable_diff": result,
+        "receipt_check": receipt,
+        "numbers": {"baseline_line_checks": line_checks, "mismatches": mismatch},
+        "requirement_matrix": matrix,
+        "evidence": out_evidence[-MAX_EVIDENCE:],
+    }
+
+
 def compute_diff(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
     """终审专用：清单级差异 + 回执核对 + 需求覆盖矩阵（都是确定性计算）。"""
+    pilot_cfg = getattr(cfg.ctx, "pilot_config", None)
+    if pilot_cfg is not None:
+        return _pilot_compute_diff(state, cfg, pilot_cfg)
     del_dir = str(cfg.deliverable_dir or "deliverable").strip("/")
     # deliverable_diff 只统计 deliverable/ 下的交付文件；reports/ 下的阶段报告与审核报告由回执/台账核对，
     # 混入期望清单会造成跨目录计数矛盾（期望项在 reports/ 存在、actual 只数 deliverable/）。
@@ -363,9 +472,13 @@ def audit_verdict(state: dict[str, Any], cfg: AuditContext) -> dict[str, Any]:
             findings.append(text)
 
     verdict = normalized["verdict"]
-    if forced and verdict == "通过":
-        # 清单有缺口就不能算通过：降成"偏差"（P2 不因偏差阻断，但必须写进工作报告）
-        verdict = "偏差"
+    if forced:
+        if cfg.family == "final" and getattr(cfg.ctx, "pilot_config", None) is not None:
+            # M3 试点：缺件/0 字节/基线行数不符是硬失败，不允许降级成“偏差”放行
+            verdict = "打回"
+        elif verdict == "通过":
+            # 清单有缺口就不能算通过：降成"偏差"（P2 不因偏差阻断，但必须写进工作报告）
+            verdict = "偏差"
 
     # 报告“依据”只允许真实执行过的工具与框架证据；模型 JSON 里的 evidence 文本可能编造命令，绝不混入。
     evidence = list(state.get("evidence") or [])[:MAX_EVIDENCE]
@@ -652,6 +765,7 @@ def run_audit(
         "checkpoint_id": checkpoint_id,
         "artifact": values.get("artifact"),
         "deliverable_diff": dict(values.get("deliverable_diff") or {}),
+        "numbers": dict(values.get("numbers") or {}),
         "receipt_check": dict(values.get("receipt_check") or {}),
         "requirement_matrix": list(values.get("requirement_matrix") or []),
         "reused": reused,
@@ -767,7 +881,7 @@ def audit_step_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     stage_id = str(runtime.get("stage_id", ""))
     round_no = int(runtime.get("round", 1) or 1)
     run_id = str(getattr(ctx, "parent_thread", "") or "")
-    brief = projection.audit_brief(state)
+    brief = projection.audit_brief(state, pilot=ctx.pilot_config) if getattr(ctx, "pilot_config", None) is not None else projection.audit_brief(state)
     try:
         brief_sha = brief_mod.sha256_of(brief_mod.normalize(brief, root=ctx.project_root))
     except brief_mod.BriefError as exc:
@@ -857,7 +971,7 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     final_count = _rework_count(state, "final", last_stage)
     round_no = final_count + 1
     run_id = str(getattr(ctx, "parent_thread", "") or "")
-    final_brief = projection.final_brief(state)
+    final_brief = projection.final_brief(state, pilot=ctx.pilot_config) if getattr(ctx, "pilot_config", None) is not None else projection.final_brief(state)
     try:
         brief_sha = brief_mod.sha256_of(brief_mod.normalize(final_brief, root=ctx.project_root))
     except brief_mod.BriefError as exc:
@@ -915,7 +1029,7 @@ def audit_final_node(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             key: list(result["deliverable_diff"].get(key) or [])
             for key in ("missing", "extra", "empty", "unreadable")
         },
-        "numbers": {},
+        "numbers": dict(result.get("numbers") or {}),
         "requirement_matrix": list(result["requirement_matrix"]),
         "verdict": result["verdict"],
     }

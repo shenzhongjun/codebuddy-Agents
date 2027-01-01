@@ -98,8 +98,85 @@ def _input_excerpts(
     return out
 
 
-def requirement_view(state: ProjectState) -> dict[str, Any]:
+def _pilot_root_inputs(root_str: str) -> list[str]:
+    """试点目录根下的输入文件（不含框架目录与结果目录）。"""
+    root = Path(root_str)
+    if not root.is_dir():
+        return []
+    out: list[str] = []
+    for item in sorted(root.iterdir(), key=lambda p: p.name):
+        name = item.name
+        if name in ("reports", "supervisor", "workspace", ".git") or name.startswith("3.数据结果_"):
+            continue
+        if name.endswith("_snapshot.R") or name.endswith(".log") or name.endswith(".out"):
+            continue
+        if item.is_file():
+            out.append(name)
+    return out[:40]
+
+
+def _pilot_root_excerpts(root_str: str) -> list[dict]:
+    root = Path(root_str)
+    out: list[dict] = []
+    used = 0
+    total_chars = 20000
+    for path in sorted(root.glob("*")) if root.is_dir() else []:
+        if len(out) >= 8 or used >= total_chars or not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        if suffix in (".txt", ".md") and path.stat().st_size <= 65536:
+            text = path.read_text(encoding="utf-8", errors="replace")[:5000]
+            out.append({"path": path.name, "excerpt": text})
+            used += len(text)
+        elif suffix == ".xlsx" and len([x for x in out if x.get("kind") == "xlsx_summary"]) < 2:
+            try:
+                import openpyxl  # type: ignore
+            except ImportError:
+                continue
+            try:
+                wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+                parts: list[str] = []
+                for ws in wb.worksheets[:2]:
+                    parts.append(f"[sheet {ws.title}]")
+                    for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                        if r_idx > 40:
+                            break
+                        vals = [str(c).strip() for c in row if c is not None and str(c).strip()]
+                        if vals:
+                            parts.append(f"第{r_idx}行: " + " | ".join(vals)[:300])
+                wb.close()
+                text = "\n".join(parts)[:7000]
+                out.append({"path": path.name, "kind": "xlsx_summary", "excerpt": text})
+                used += len(text)
+            except Exception:
+                continue
+    return out
+
+
+def _pilot_line_check_baseline_paths(pilot: Any) -> list[str]:
+    paths = [f"{pilot.out_root}/QC/MouseQC.xls", f"{pilot.out_root}/QC/MouseQC_Methylation.xls"]
+    for case, control in pilot.comparisons:
+        base = f"{pilot.out_root}/{case}_vs_{control}"
+        paths.extend([f"{base}/DMP/DMPs.xls", f"{base}/DMR/DMRs.xls"])
+    paths.append("sample_info.txt")
+    return paths[:12]
+
+
+def requirement_view(state: ProjectState, pilot: Any = None) -> dict[str, Any]:
     project = state.get("project") or {}
+    root_str = project.get("root", "")
+    if pilot is not None:
+        return {
+            "project_name": project.get("name", ""),
+            "project_type": project.get("type", ""),
+            "inputs": _pilot_root_inputs(root_str),
+            "input_excerpts": _pilot_root_excerpts(root_str),
+            "output_schema": OUTPUT_SCHEMA_REQUIREMENT,
+            "layout_note": (
+                "本试点输入直接放在项目根目录（如 rawdata/ 软链接、xlsx、txt），可能没有 inputs/ 目录；"
+                "客户比较要求以 input_excerpts 中 xlsx 的比较表行为准，分组名称以分组信息列为准。"
+            ),
+        }
     return {
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
@@ -109,13 +186,36 @@ def requirement_view(state: ProjectState) -> dict[str, Any]:
     }
 
 
-def plan_view(state: ProjectState, refs: list[str] | None = None) -> dict[str, Any]:
+def plan_view(state: ProjectState, refs: list[str] | None = None, pilot: Any = None) -> dict[str, Any]:
+    from ..policy import pilot as pilot_mod
+
     requirement = state.get("requirement") or {}
     project = state.get("project") or {}
     available = list(refs or []) or _inputs(project.get("root", ""))
     limit = max_stages_limit()
     schema = copy.deepcopy(OUTPUT_SCHEMA_PLAN)
     schema["stages"]["max_items"] = limit
+    if pilot is not None:
+        summary = pilot_mod.pilot_view_summary(pilot)
+        available = _pilot_root_inputs(project.get("root", ""))
+        schema["stages"]["item"]["script_paths"] = f"array[str]，填 [{summary['source_script']}]（框架也会统一钉死）"
+        schema["stages"]["item"]["expected_artifacts"] = "array[str]，填 pilot.expected_pipeline_files 加 reports/<stage_id>.md"
+        return {
+            "project_name": project.get("name", ""),
+            "project_type": project.get("type", ""),
+            "inputs": available,
+            "available_refs": available,
+            "requirement_items": requirement.get("items", []),
+            "ambiguities": requirement.get("ambiguities", []),
+            "max_stages": limit,
+            "max_rework": 2,
+            "output_schema": schema,
+            "pilot": summary,
+            "planning_guidance": (
+                "mm285k.R 一次跑完 QC 与全部配对比较，不要拆成重复运行流程的多个阶段：规划 1 个执行阶段（stage1）即可。"
+                "参数（project_id/comparisons/Rscript 路径）以本视图 pilot 为准，阶段检查单写清要核对的关键产物与分组。"
+            ),
+        }
     return {
         "project_name": project.get("name", ""),
         "project_type": project.get("type", ""),
@@ -129,7 +229,9 @@ def plan_view(state: ProjectState, refs: list[str] | None = None) -> dict[str, A
     }
 
 
-def executor_view(state: ProjectState) -> dict[str, Any]:
+def executor_view(state: ProjectState, pilot: Any = None) -> dict[str, Any]:
+    from ..policy import pilot as pilot_mod
+
     plan = state.get("plan") or {}
     stages = plan.get("stages") or []
     cursor = int(plan.get("cursor", 0))
@@ -139,7 +241,7 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
     prior_missing = checks[-1]["missing"] if checks and not checks[-1]["ok"] else []
     rework = state.get("rework") or {}
     same_stage = str(rework.get("stage_id", "")) == str(runtime.get("stage_id", ""))
-    return {
+    base = {
         "stage_id": runtime.get("stage_id", stage.get("stage_id", "")),
         "round": runtime.get("round", 1),
         "target_dir": "reports/",
@@ -157,6 +259,25 @@ def executor_view(state: ProjectState) -> dict[str, Any]:
         # P2：审核打回后的返工范围（严格等于该轮 findings；没有返工就是空清单）
         "rework_scope": list(rework.get("scope") or []) if same_stage else [],
     }
+    if pilot is not None:
+        summary = pilot_mod.pilot_view_summary(pilot)
+        project_root = str((state.get("project") or {}).get("root", "") or "")
+        summary["sample_rows_from_client_xlsx"] = pilot_mod.sample_rows_from_xlsx(project_root)
+        base["target_dir"] = summary["out_root"] + "/"
+        base["pilot"] = summary
+        base["execution_rules"] = [
+            "M3 真实流程试点：只按本视图 pilot 参数跑既有 mm285k.R 流程，禁止自写替代 R/Python 流程脚本，禁止直接运行源脚本（参数不对）。",
+            f"第 1 步：按需调用 skill.read 读技能参考 bioinfo-executor/references/甲基化关键点.md，并用 fs.read 读源脚本头部核对参数（源脚本 {summary['source_script']}）。",
+            "第 2 步：用 workspace.write 写 sample_info.txt（表头 SentrixBarcode_A\\tSentrixPosition_A\\tSample_Name\\tSample_Group；可直接用 pilot.sample_rows_from_client_xlsx 的 12 行，不要编造分组）。",
+            f"第 3 步：调用 pipeline.snapshot（传空对象参数）生成 {summary['snapshot_relpath']}（框架已钉死 project_id={summary['project_id']} 与比较组，不允许模型改参数）。",
+            "第 4 步：用 workspace.write 在 workspace/shell/ 下写 sbatch 投递脚本（#SBATCH 建议 --partition=long --cpus-per-task=8 --mem=32G --time=04:00:00 --job-name=mm285k_lg_s12；正文 cd 到项目根并用写死的 Rscript 绝对路径跑快照脚本，不要用裸 Rscript）。",
+            "第 5 步：调用 job.submit 投递（框架自动查重，不会重复投递），拿到 job_id 后调用 job.wait 等终态（COMPLETED 且 exit_code=0）；不要手动反复 sbatch 或用 squeue 轮询烧轮数。",
+            "第 6 步：用 shell.run（wc -l / ls / head 等只读命令）核对 expected_artifacts 非空及行数；可选运行批准的 check_methylation.py（如 python3 <脚本绝对路径> --check 3.数据结果目录 或按该脚本 -h 参数，注意不要带重定向符号）。",
+            "shell.run 内严禁出现 >、<、|、;、&、反引号、$( 或 2>&1（重定向与比较符在 shell.run 里一律被词法拒绝）；查看日志用 tail/cat。",
+            "rawdata/ 是指向原项目的软链接：绝对禁止删除、移动、改名、覆盖 rawdata/ 下任何文件。",
+            "结束前必须用 reports.write 写本阶段报告（写清 job_id、快照参数、交付目录与关键结果行数），未写报告视为失败。",
+        ]
+    return base
 
 
 def _stage_rows(state: ProjectState) -> list[dict[str, Any]]:
@@ -221,22 +342,42 @@ def report_view(state: ProjectState, pending_questions: list[str] | None = None)
         "artifact_paths": [item["path"] for item in (state.get("artifacts") or [])],
         "pending_questions": list(pending_questions or []),
         "report_skeleton": ["小结", "阶段", "产物", "执行过的命令", "需求口径", "待用户确认"],
-        "summary_rules": [
-            "终审结论与逐步审核结论已在本视图中（final_verdict / audit_rounds），直接据实陈述，不要再复述审核过程。",
-            "只输出约 300 字的正式小结正文（连续段落，不要标题、不要表格、不要 YAML）。",
-            "禁止输出思考过程、禁止调用或伪造任何工具（不要写 TaskCreate、tool_call、<tool_call>、代码围栏里的调用示例）。",
-            "视图未提供管线脚本执行明细；不要声称“按派活简报中的管线脚本路径运行”或虚构脚本执行。",
-        ],
+        "jobs": state.get("jobs") or [],
+        "summary_rules": (
+            [
+                "终审结论与逐步审核结论已在本视图中（final_verdict / audit_rounds），直接据实陈述，不要再复述审核过程。",
+                "只输出约 300 字的正式小结正文（连续段落，不要标题、不要表格、不要 YAML）。",
+                "禁止输出思考过程、禁止调用或伪造任何工具。",
+                "本次试点真实执行了 jobs 中列出的 SLURM 作业与管线快照脚本；请按 jobs 实际状态与交付文件据实陈述。",
+            ]
+            if state.get("jobs")
+            else [
+                "终审结论与逐步审核结论已在本视图中（final_verdict / audit_rounds），直接据实陈述，不要再复述审核过程。",
+                "只输出约 300 字的正式小结正文（连续段落，不要标题、不要表格、不要 YAML）。",
+                "禁止输出思考过程、禁止调用或伪造任何工具（不要写 TaskCreate、tool_call、<tool_call>、代码围栏里的调用示例）。",
+                "视图未提供管线脚本执行明细；不要声称“按派活简报中的管线脚本路径运行”或虚构脚本执行。",
+            ]
+        ),
     }
 
 
-def audit_brief(state: ProjectState) -> dict[str, Any]:
+def audit_brief(state: ProjectState, pilot: Any = None) -> dict[str, Any]:
     """审核子图的唯一输入：恰好四个键，不含 claims、不含执行体自述。"""
     plan = state.get("plan") or {}
     stages = plan.get("stages") or []
     cursor = int(plan.get("cursor", 0))
     stage = stages[cursor] if 0 <= cursor < len(stages) else {}
     project = state.get("project") or {}
+    if pilot is not None:
+        checklist = [str(x)[:180] for x in (stage.get("checklist") or [])][:16]
+        if not checklist:
+            checklist = ["核对 QC 与各比较组 DMP/DMR 关键文件非空且行数符合预期"]
+        return {
+            "baseline_paths": _pilot_line_check_baseline_paths(pilot),
+            "target_dir": pilot.out_root + "/",
+            "step_checklist": checklist,
+            "project_type": project.get("type", ""),
+        }
     return {
         "baseline_paths": list(stage.get("baseline_refs", [])),
         "target_dir": "reports/",
@@ -245,7 +386,7 @@ def audit_brief(state: ProjectState) -> dict[str, Any]:
     }
 
 
-def final_brief(state: ProjectState) -> dict[str, Any]:
+def final_brief(state: ProjectState, pilot: Any = None) -> dict[str, Any]:
     """终审用的简报：同样恰好四键，取"最后一个阶段"的基线/检查单。
 
     终审发生在游标已经走完所有阶段之后，`audit_brief` 这时候取不到阶段，所以单独给一个。
@@ -254,6 +395,21 @@ def final_brief(state: ProjectState) -> dict[str, Any]:
     stages = plan.get("stages") or []
     stage = stages[-1] if stages else {}
     project = state.get("project") or {}
+    if pilot is not None:
+        checklist: list[str] = []
+        for item in stages:
+            for rule in item.get("checklist") or []:
+                text = str(rule)[:180]
+                if text not in checklist:
+                    checklist.append(text)
+        if not checklist:
+            checklist = ["核对全部期望交付文件非空、基线行数相符"]
+        return {
+            "baseline_paths": _pilot_line_check_baseline_paths(pilot),
+            "target_dir": pilot.out_root + "/",
+            "step_checklist": checklist[:16],
+            "project_type": project.get("type", ""),
+        }
     return {
         "baseline_paths": list(stage.get("baseline_refs", [])),
         "target_dir": "deliverable/",
@@ -323,6 +479,8 @@ def audit_verdict_view(
             key: list(diff.get(key) or [])[:12]
             for key in ("missing", "extra", "empty", "unreadable", "notes")
         }
+        if diff.get("mismatch"):
+            view["deliverable_diff"]["mismatch"] = list(diff.get("mismatch") or [])[:12]
     if receipt is not None:
         view["receipt_check"] = dict(receipt)
     return view

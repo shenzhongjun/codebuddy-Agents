@@ -20,13 +20,15 @@ def check_refs(root: str | Path, refs: list[str]) -> tuple[list[str], list[str]]
     found: list[str] = []
     missing: list[str] = []
     for raw in refs or []:
-        candidate = (base / raw).resolve()
-        try:
-            rel = str(candidate.relative_to(base)).replace("\\", "/")
-        except ValueError:
+        text = str(raw).replace("\\", "/").strip()
+        rel_candidate = Path(text)
+        if rel_candidate.is_absolute() or ".." in rel_candidate.parts:
             missing.append(raw)
             continue
-        (found if candidate.is_file() else missing).append(rel)
+        lexical = Path(base / text)
+        candidate = lexical.resolve()
+        # 项目根内的软链接（如客户数据链接）按声明位置记账，目标文件真实存在即可
+        (found if lexical.is_file() else missing).append(lexical.relative_to(base).as_posix())
     return found, missing
 
 

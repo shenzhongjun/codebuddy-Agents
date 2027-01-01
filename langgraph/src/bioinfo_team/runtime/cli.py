@@ -607,6 +607,7 @@ def _build_context(args: argparse.Namespace, settings: dict, *, mode: str):
         refs_path=getattr(args, "refs", None),
         reference_dir=getattr(args, "reference", None),
         audit_settings=settings.get("audit") or {},
+        pilot_config_path=getattr(args, "pilot_config", None),
     )
 
 
@@ -1172,6 +1173,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--new-run", dest="new_run", action="store_true", help="另起一轮（thread_id 加 #n）")
     run.add_argument("--force", action="store_true", help="报告同名不同内容时允许覆盖")
     run.add_argument("--json", action="store_true", help="JSON 输出")
+    run.add_argument("--pilot-config", dest="pilot_config", help="M3 试点配置 TOML（也可用环境变量 BIOINFO_TEAM_PILOT_CONFIG）")
 
     resume = sub.add_parser("resume", help="从存档继续")
     resume.add_argument("--project", required=False)
@@ -1181,6 +1183,7 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--script")
     resume.add_argument("--refs")
     resume.add_argument("--reference", help="参考项目目录（终审的期望交付清单来源）")
+    resume.add_argument("--pilot-config", dest="pilot_config", help="M3 试点配置 TOML（也可用环境变量 BIOINFO_TEAM_PILOT_CONFIG）")
     resume.add_argument(
         "--redo-report",
         action="store_true",

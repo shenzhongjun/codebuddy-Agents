@@ -362,6 +362,7 @@ class ProjectState(TypedDict, total=False):
     final_audit: FinalAudit
     step_audits: list[StepAudit]  # P1 遗留字段，P2 起用 audit_runs，不再写
     gates: list[Gate]  # M2-lite：人工门禁记录（节点内按 gate_id 合并，重复 gate_id 不叠加）
+    jobs: list[dict[str, Any]]  # M3 pilot：SLURM 投递/等待台账（job_id、job_name、script、state、exit_code）
     # 待处理的显式门禁请求（如 kind="疑点"）；对应门禁消费后从该列表移除
     gate_requests: list[dict[str, Any]]
 
@@ -396,6 +397,7 @@ class FinalAuditState(StepAuditState, total=False):
 
     deliverable_diff: dict[str, list[str]]
     receipt_check: dict[str, bool]
+    numbers: dict[str, Any]
     requirement_matrix: list[dict[str, str]]
     target_stage: str
 

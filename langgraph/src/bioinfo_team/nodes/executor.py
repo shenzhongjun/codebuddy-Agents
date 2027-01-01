@@ -46,8 +46,26 @@ STOP_RULE_PREFIXES = (
     "sed_",
 )
 
+# M3 试点工具参数/业务规则拒绝发生在写盘或投递前（零副作用），回灌给模型改正后继续
+PILOT_RETRYABLE_RULES = frozenset({
+    "pilot_write_rule",
+    "pilot_write_conflict",
+    "pilot_arg_rule",
+    "skill_path_rule",
+    "skill_not_found",
+    "job_submit_failed",
+    "job_failed",
+    "job_wait_timeout",
+    "pilot_rscript_path",
+    "pilot_script_not_approved",
+    "pilot_script_not_found",
+    "pilot_sbatch_flag",
+})
+
 
 def _should_stop(rule: str, *, tool_name: str = "") -> bool:
+    if rule in PILOT_RETRYABLE_RULES:
+        return False
     # shell.run 的这几类拒绝都在 subprocess 启动前触发、零副作用；允许模型改用 fs.read 或写报告。
     if tool_name == "shell.run" and (
         rule in SHELL_RETRYABLE_DENY_RULES or rule.startswith(SHELL_RETRYABLE_DENY_PREFIXES)
@@ -186,13 +204,23 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     ctx.current_stage = stage_id
     ctx.current_round = round_no
 
+    profile_name = str(getattr(ctx, "executor_profile", "") or "executor")
+    pilot_cfg = getattr(ctx, "pilot_config", None)
     tool_specs = [
         {"name": spec.id, "description": spec.description, "params": spec.params}
-        for spec in registry.tools_for("executor")
+        for spec in registry.tools_for(profile_name)
     ]
     view_state = dict(state)
     view_state["stage_runtime"] = {**runtime, "round": round_no, "status": "running"}
-    view = projection.executor_view(view_state)
+    view = projection.executor_view(view_state, pilot=pilot_cfg)
+
+    transcript: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
+    artifacts: list[dict[str, Any]] = []
+    shell_entries: list[dict[str, Any]] = []
+    jobs_by_id: dict[str, dict[str, Any]] = {
+        str(j.get("job_id")): dict(j) for j in (state.get("jobs") or []) if j.get("job_id")
+    }
 
     transcript: list[dict[str, Any]] = []
     calls: list[dict[str, Any]] = []
@@ -211,6 +239,11 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             turn_view["final_turn_instruction"] = (
                 "这是最后一轮工具调用：若当前阶段报告还没写出，本轮必须调用 reports.write；不要再去列目录。"
             )
+            if pilot_cfg is not None:
+                turn_view["final_turn_instruction"] = (
+                    "这是最后一轮工具调用：若 SLURM 作业仍在跑请调 job.wait；若已有终态结果且阶段报告未写，"
+                    "本轮必须调用 reports.write 写当前阶段报告，不要再去列目录。"
+                )
         response, call = model_turn(
             ctx,
             node="executor",
@@ -239,11 +272,17 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         for item in response.tool_calls:
             name = str(item.get("name", ""))
             args = item.get("args", {}) or {}
-            result = registry.execute(name, args, ctx, "executor")
+            result = registry.execute(name, args, ctx, profile_name)
             if "shell_log" in result.data:
                 shell_entries.append(result.data["shell_log"])
             if "artifact" in result.data:
                 artifacts.append(result.data["artifact"])
+            if isinstance(result.data.get("job"), dict):
+                job_info = result.data["job"]
+                jid = str(job_info.get("job_id") or "")
+                if jid:
+                    merged_job = {**jobs_by_id.get(jid, {}), **{k: v for k, v in job_info.items() if v not in ("", None)}}
+                    jobs_by_id[jid] = merged_job
             if not result.ok:
                 deviations.append(f"{name}:{result.rule}")
                 if _should_stop(result.rule, tool_name=name):
@@ -273,7 +312,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "open_issues": blockers[:20],
     }
 
-    return {
+    out = {
         "stage_runtime": {
             "stage_id": stage_id,
             "round": round_no,
@@ -287,3 +326,6 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "blockers": blockers,
         "report_paths": _report_paths(state, stage_id, round_no, artifacts),
     }
+    if jobs_by_id:
+        out["jobs"] = list(jobs_by_id.values())
+    return out

@@ -73,9 +73,20 @@ def profile(name: str, capabilities: dict | None = None) -> dict[str, Any]:
 
 
 def _specs() -> dict[str, ToolSpec]:
-    from . import fs, references, reports, shell
+    from . import fs, jobs, pilot, references, reports, shell, skills
 
-    return {spec.id: spec for spec in (*fs.SPECS, *shell.SPECS, *reports.SPECS, *references.SPECS)}
+    return {
+        spec.id: spec
+        for spec in (
+            *fs.SPECS,
+            *shell.SPECS,
+            *reports.SPECS,
+            *references.SPECS,
+            *skills.SPECS,
+            *pilot.SPECS,
+            *jobs.SPECS,
+        )
+    }
 
 
 def known_tool_ids() -> list[str]:
