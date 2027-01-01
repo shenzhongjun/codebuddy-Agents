@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -18,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from typing import Any
 
 from .base import (
     ChatModel,
@@ -102,6 +104,8 @@ class OpenAICompatModel(ChatModel):
         self.config = slot_config
         self.model = slot_config.model
         self.timeout = float(os.environ.get("BIOINFO_TEAM_HTTP_TIMEOUT", DEFAULT_TIMEOUT_S))
+        # 默认非流式保持原行为；长思考模型可设 BIOINFO_TEAM_HTTP_STREAM=1 避免非流式收包超时。
+        self.stream = os.environ.get("BIOINFO_TEAM_HTTP_STREAM", "0") == "1"
         try:
             self.budget = int(os.environ.get(ENV_BUDGET, DEFAULT_BUDGET))
         except ValueError:
@@ -138,7 +142,7 @@ class OpenAICompatModel(ChatModel):
             "model": self.config.model,
             "messages": request.messages,
             "temperature": DEFAULT_TEMPERATURE,
-            "stream": False,
+            "stream": bool(getattr(self, "stream", False)),
         }
         if request.tools:
             payload["tools"] = _tool_schema(request.tools)
@@ -208,7 +212,12 @@ class OpenAICompatModel(ChatModel):
         )
         try:
             with urllib.request.urlopen(http_request, timeout=self.timeout) as response:
-                raw = response.read()
+                if getattr(self, "stream", False):
+                    data = self._read_stream(response)
+                    raw = None
+                else:
+                    raw = response.read()
+                    data = None
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:ERROR_BODY_CHARS].decode("utf-8", errors="replace")
             self._record(request, "http_error", time.monotonic() - started, {}, f"HTTP {exc.code}")
@@ -219,14 +228,15 @@ class OpenAICompatModel(ChatModel):
             self._record(request, "network_error", time.monotonic() - started, {}, str(exc.reason))
             self._spend(prompt_est)
             raise TransientModelError(f"连不上模型端点 {self.config.base_url}：{exc.reason}") from exc
-        except (TimeoutError, socket.timeout) as exc:
-            self._record(request, "timeout", time.monotonic() - started, {}, "timeout")
+        except (TimeoutError, socket.timeout, http.client.HTTPException) as exc:
+            self._record(request, "timeout", time.monotonic() - started, {}, type(exc).__name__)
             self._spend(prompt_est)
-            raise TransientModelError(f"模型端点超时（{self.timeout}s）：{self.config.base_url}") from exc
+            raise TransientModelError(f"模型端点超时或流中断（{self.timeout}s）：{self.config.base_url}") from exc
 
         try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            if data is None:
+                data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
             self._record(request, "bad_json", time.monotonic() - started, {}, str(exc))
             self._spend(prompt_est)
             raise ModelError(f"模型端点返回的不是合法 JSON：{exc}") from exc
@@ -249,6 +259,64 @@ class OpenAICompatModel(ChatModel):
             finish_reason=str(choices[0].get("finish_reason") or ""),
             usage=usage,
         )
+
+    @staticmethod
+    def _read_stream(response: Any) -> dict[str, Any]:
+        """读取 OpenAI 兼容 SSE 分片并拼回标准非流式响应 dict（reasoning_content 不混入正文）。"""
+        content_parts: list[str] = []
+        tool_parts: dict[int, dict[str, Any]] = {}
+        role = "assistant"
+        finish_reason = ""
+        usage: dict[str, Any] = {}
+        model = ""
+        for raw_line in response:
+            line = raw_line.decode("utf-8", "replace").strip() if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).strip()
+            if not line or line.startswith(":"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                if data_str == "[DONE]":
+                    break
+                continue
+            chunk = json.loads(data_str)
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("error"):
+                raise ValueError(f"流式端点返回 error：{str(chunk.get('error'))[:300]}")
+            model = model or str(chunk.get("model") or "")
+            if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                usage = dict(chunk["usage"])
+            for ch in (chunk.get("choices") or []):
+                if ch.get("finish_reason"):
+                    finish_reason = str(ch["finish_reason"])
+                delta = ch.get("delta") or {}
+                if delta.get("role"):
+                    role = str(delta["role"])
+                piece = delta.get("content")
+                if isinstance(piece, str) and piece:
+                    content_parts.append(piece)
+                for tc in (delta.get("tool_calls") or []):
+                    idx = int(tc.get("index", 0) or 0)
+                    slot = tool_parts.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if tc.get("id"):
+                        slot["id"] = str(tc["id"])
+                    if tc.get("type"):
+                        slot["type"] = str(tc["type"])
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += str(fn["arguments"])
+        message: dict[str, Any] = {"role": role, "content": "".join(content_parts)}
+        if tool_parts:
+            message["tool_calls"] = [tool_parts[k] for k in sorted(tool_parts)]
+        return {
+            "model": model,
+            "usage": usage,
+            "choices": [{"message": message, "finish_reason": finish_reason or "stop"}],
+        }
 
     @staticmethod
     def _tool_call(item: dict) -> dict:
