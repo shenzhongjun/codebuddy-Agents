@@ -437,6 +437,54 @@ class ExecutorPilotLoopCase(unittest.TestCase):
             self.assertTrue((root / "sample_info.txt").is_file())
             self.assertEqual(out["stage_runtime"]["status"], "running")
 
+    def test_pilot_fallback_report_when_model_spends_all_turns_on_wc(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, repo, cfg = _make_project(tmp)
+            (root / "sample_info.txt").write_text(_sample_tsv(), encoding="utf-8")
+            out_dir = root / "3.数据结果_s12" / "QC"
+            out_dir.mkdir(parents=True)
+            (out_dir / "MouseQC.xls").write_text("h\n1\n2\n", encoding="utf-8")
+            (root / "workspace" / "markers").mkdir(parents=True, exist_ok=True)
+            # 投递脚本存在 + 本地 marker 已存在 → job.submit 命中查重复用 job_id=4242，不调 sbatch
+            (root / "workspace" / "shell" / "run.sh").write_text(_carrier(cfg, root), encoding="utf-8")
+            (root / "workspace" / "markers" / "job_submitted_run.json").write_text(
+                json.dumps({"job_id": "4242", "job_name": "mm285k_lg_s12"}), encoding="utf-8"
+            )
+            ctx = SimpleNamespace(
+                project_root=str(root), repo_root=str(repo), pilot_config=cfg,
+                executor_profile="executor_pilot", executor_fixed=False,
+                provider="mock", graph_version="test", run_no=1, force=False,
+            )
+            responses = [
+                ChatResponse(text="", tool_calls=[{"id": "t1", "name": "job.submit", "args": {"script": "workspace/shell/run.sh"}}]),
+                ChatResponse(text="", tool_calls=[{"id": "t2", "name": "job.wait", "args": {"job_id": "4242"}}]),
+            ]
+            turn_no = [0]
+
+            def fake_turn(_ctx, **kwargs):
+                turn_no[0] += 1
+                if turn_no[0] <= len(responses):
+                    return responses[turn_no[0] - 1], {"node": "executor"}
+                return ChatResponse(text="", tool_calls=[{"id": f"w{turn_no[0]}", "name": "shell.run", "args": {"cmd": "wc -l 3.数据结果_s12/QC/MouseQC.xls"}}]), {"node": "executor"}
+
+            state = {
+                "project": {"root": str(root), "type": "methylation"},
+                "stage_runtime": {"stage_id": "stage1", "round": 1, "status": "running"},
+                "plan": {"stages": [{"stage_id": "stage1", "expected_artifacts": ["sample_info.txt"], "checklist": [], "baseline_refs": []}], "cursor": 0},
+            }
+            with mock.patch.dict(os.environ, {"BIOINFO_TEAM_EXECUTOR_MAX_TURNS": "5"}), \
+                 mock.patch.object(jobs_mod, "_job_status", return_value=("COMPLETED", "0:0")), \
+                 mock.patch.object(executor_mod, "model_turn", side_effect=fake_turn):
+                out = executor_mod.executor(state, ctx)
+
+            self.assertFalse([b for b in out["blockers"] if "executor:max_turns" in b], out["blockers"])
+            self.assertNotEqual(out["stage_runtime"]["status"], "blocked", out["stage_runtime"])
+            report = root / "reports" / "stage1.md"
+            self.assertTrue(report.is_file())
+            self.assertIn("自动生成", report.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

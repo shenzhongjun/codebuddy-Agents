@@ -190,6 +190,76 @@ def _fixed_plan(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     }
 
 
+def _pilot_try_fallback_report(
+    ctx: Any,
+    stage_id: str,
+    round_no: int,
+    pilot_cfg: Any,
+    jobs_by_id: dict[str, dict[str, Any]],
+    artifacts: list[dict[str, Any]],
+) -> bool:
+    from pathlib import Path
+
+    from ..policy import paths as path_policy
+    from ..policy import pilot as pilot_mod
+    from ..tools import jobs as jobs_mod
+    from ..tools import pilot as tools_pilot
+    from ..tools import reports as reports_mod
+
+    root = Path(str(ctx.project_root)).resolve()
+    lines_table: list[str] = []
+    for rel, exp in pilot_cfg.expected_line_map().items():
+        p = (root / rel).resolve()
+        try:
+            p.relative_to(root)
+        except ValueError:
+            return False
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+        actual = pilot_mod.count_lines(p)
+        if actual != int(exp):
+            return False
+        lines_table.append(f"| `{rel}` | {actual} |")
+
+    sample_file = root / "sample_info.txt"
+    if not sample_file.is_file():
+        return False
+    expected_rows = pilot_mod.sample_rows_from_xlsx(root)
+    err = tools_pilot.validate_sample_info_tsv(sample_file.read_text(encoding="utf-8"), expected_rows)
+    if err:
+        return False
+
+    completed_ids: list[str] = []
+    for jid in sorted(jobs_by_id):
+        state_now, exit_code = jobs_mod._job_status(jid)
+        if state_now == "COMPLETED" and str(exit_code or "").split(":")[0].strip() in ("0", ""):
+            completed_ids.append(jid)
+    if not completed_ids:
+        return False
+
+    run_no = int(getattr(ctx, "run_no", 1) or 1)
+    rel_report = path_policy.stage_report_path(stage_id, round_no, run_no)
+    body = (
+        f"# 阶段报告：{stage_id}\n\n"
+        f"- 状态：流程已完工（SLURM 作业 `{', '.join(completed_ids)}` 经 sacct 复核为 `COMPLETED`、退出码 0）。\n"
+        f"- 快照脚本：`{pilot_cfg.snapshot_rel}`；`project_id={pilot_cfg.project_id}`；比较组："
+        + "、".join(f"{c}/{k}" for c, k in pilot_cfg.comparisons) + "\n"
+        f"- 交付目录：`{pilot_cfg.out_root}/`；样本表：`sample_info.txt`。\n"
+        "- 生成说明：本报告由框架在执行体已完成投递跑数、但未在轮数预算内调用 reports.write 时，"
+        "按 sacct 与磁盘实测行数自动生成。以下行数均为框架实测，后续交接对账与独立审核照常复算。\n\n"
+        "| 文件 | 实测行数 |\n| --- | --- |\n" + "\n".join(lines_table) + "\n"
+    )
+    try:
+        artifact, _skipped = reports_mod.write_text(
+            root, rel_report, body, produced_by="executor", kind="报告",
+            force=bool(getattr(ctx, "force", False)),
+        )
+    except (OSError, RuntimeError):
+        return False
+    artifacts.append(artifact)
+    return True
+
+
 def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
     if getattr(ctx, "executor_fixed", False):
         return _fixed_plan(state, ctx)
@@ -314,6 +384,15 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         if not report_written:
             blockers.append(f"executor:max_turns:{stage_id}")
             blocked_here = True
+
+    # pilot 兜底：R 流程已 COMPLETED 且交付物行数与样本表全部实测达标，但模型因做额外只读检查耗尽轮数
+    # 未写阶段报告时，由框架按实测数据补写事实性报告；交接对账与独立审核照常执行，不代替审核。
+    if pilot_cfg is not None and not any(item.get("kind") == "报告" for item in artifacts):
+        if _pilot_try_fallback_report(ctx, stage_id, round_no, pilot_cfg, jobs_by_id, artifacts):
+            max_b = f"executor:max_turns:{stage_id}"
+            blockers[:] = [b for b in blockers if b != max_b]
+            if not blockers:
+                blocked_here = False
 
     claims = dict(state.get("executor_claims") or {})
     claims[stage_id] = {

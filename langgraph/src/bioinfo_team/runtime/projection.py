@@ -289,7 +289,7 @@ def executor_view(state: ProjectState, pilot: Any = None) -> dict[str, Any]:
             f"第 3 步（写投递脚本）：调用 workspace.write，参数 path=\"{sbatch_rel}\"，content 原样使用本视图 pilot.sbatch_content_template 字符串（已通过载体校验，不要改动 Rscript 路径或脚本名）。",
             f"第 4 步（投递作业）：调用 job.submit，参数为 {{\"script\": \"{sbatch_rel}\"}}；从返回文本或 data.job.job_id 拿到 job_id（框架已做 marker 与同名 job-name 查重，不会重复投递）。不要自己调 sbatch 命令。",
             "第 5 步（等完工）：调用 job.wait，参数为 {\"job_id\": \"第4步拿到的job_id\"}。它会一直等到 SLURM 终态（正常约 30~40 分钟），返回 COMPLETED 且 exit_code=0 后才进入下一步；若仍在跑或返回超时提示，再次调用 job.wait 等同一个 job_id，绝不要重复 job.submit 换名重投。",
-            f"第 6 步（核对产物）：作业 COMPLETED 后，用 shell.run 执行只读命令核对产物行数，例如 wc -l {summary['out_root']}/T5224_vs_Young/DMP/DMPs.xls（一次只跑一条命令，不带管道、重定向或 > 号；也可用多个独立 shell.run 调用）。",
+            f"第 6 步（抽查行数，最多 2~3 次 shell.run 就够）：作业 COMPLETED 后，只抽查 2~3 个关键文件行数（例如执行 wc -l {summary['out_root']}/T5224_vs_Young/DMP/DMPs.xls 再执行 wc -l {summary['out_root']}/Ctrl_vs_Young/DMR/DMRs.xls）。严禁逐个文件查 15 次行数，严禁用 grep/sed/cat 去审计 slurm-*.out 或 slurm-*.err 日志（日志与全部行数硬核对由框架交接和独立审核负责，你查得再多也不替代审核）。",
             "第 7 步（写报告收尾）：必须调用一次 reports.write，只传 content（正文写清 job_id、project_id、三组比较、交付目录与核对到的关键文件行数）；写完报告且无后续工具调用即结束本轮执行。",
             "rawdata/ 是指向原项目的软链接：绝对禁止删除、移动、改名、覆盖 rawdata/ 下任何文件。",
         ]
