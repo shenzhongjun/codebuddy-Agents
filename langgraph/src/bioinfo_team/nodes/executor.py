@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ..models.base import ModelRaised
@@ -222,27 +223,28 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
         str(j.get("job_id")): dict(j) for j in (state.get("jobs") or []) if j.get("job_id")
     }
 
-    transcript: list[dict[str, Any]] = []
-    calls: list[dict[str, Any]] = []
-    artifacts: list[dict[str, Any]] = []
-    shell_entries: list[dict[str, Any]] = []
     deviations: list[str] = []
     steps: list[str] = []
     blockers: list[str] = []
     blocked_here = False
+    empty_streak = 0
+    max_turns = (
+        int(os.environ.get("BIOINFO_TEAM_EXECUTOR_MAX_TURNS", str(EXECUTOR_MAX_TURNS)))
+        if pilot_cfg is not None else EXECUTOR_MAX_TURNS
+    )
 
-    for turn in range(1, EXECUTOR_MAX_TURNS + 1):
+    for turn in range(1, max_turns + 1):
         turn_view = dict(view)
         turn_view["loop_turn"] = turn
-        turn_view["loop_max_turns"] = EXECUTOR_MAX_TURNS
-        if turn == EXECUTOR_MAX_TURNS:
+        turn_view["loop_max_turns"] = max_turns
+        if turn == max_turns:
             turn_view["final_turn_instruction"] = (
                 "这是最后一轮工具调用：若当前阶段报告还没写出，本轮必须调用 reports.write；不要再去列目录。"
             )
             if pilot_cfg is not None:
                 turn_view["final_turn_instruction"] = (
                     "这是最后一轮工具调用：若 SLURM 作业仍在跑请调 job.wait；若已有终态结果且阶段报告未写，"
-                    "本轮必须调用 reports.write 写当前阶段报告，不要再去列目录。"
+                    "本轮必须调用 reports.write 写当前阶段报告（只传 content），不要再去列目录。"
                 )
         response, call = model_turn(
             ctx,
@@ -253,6 +255,7 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             round_no=round_no,
             turn=turn,
             tools=tool_specs,
+            max_tokens=(16000 if pilot_cfg is not None else None),
             extra_messages=transcript,
         )
         calls.append(call)
@@ -265,7 +268,19 @@ def executor(state: dict[str, Any], ctx: Any) -> dict[str, Any]:
             break
 
         if not response.tool_calls:
+            if pilot_cfg is not None and empty_streak < 2:
+                empty_streak += 1
+                transcript.append({
+                    "role": "user",
+                    "content": (
+                        "上一轮没有调用任何工具（可能是只思考未出正文）。现在请直接发起工具调用推进下一步："
+                        "写投递脚本用 workspace.write，投作业用 job.submit(script=...)，等作业用 job.wait(job_id=...)，"
+                        "写阶段报告用 reports.write(content=...)。"
+                    ),
+                })
+                continue
             break
+        empty_streak = 0
 
         stop_now = False
         tool_texts: list[str] = []

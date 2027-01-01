@@ -265,17 +265,33 @@ def executor_view(state: ProjectState, pilot: Any = None) -> dict[str, Any]:
         summary["sample_rows_from_client_xlsx"] = pilot_mod.sample_rows_from_xlsx(project_root)
         base["target_dir"] = summary["out_root"] + "/"
         base["pilot"] = summary
+        sbatch_rel = "workspace/shell/s12_mm285k.sbatch.sh"
+        sbatch_template = (
+            "#!/usr/bin/env bash\n"
+            "#SBATCH --partition=long\n"
+            "#SBATCH --job-name=mm285k_lg_s12\n"
+            "#SBATCH --cpus-per-task=8\n"
+            "#SBATCH --mem=32G\n"
+            "#SBATCH --time=04:00:00\n"
+            "#SBATCH --output=slurm-%j.out\n"
+            "#SBATCH --error=slurm-%j.err\n"
+            "set -eo pipefail\n"
+            f"cd {project_root}\n"
+            f"{summary['rscript']} {summary['snapshot_relpath']}\n"
+        )
+        summary["sbatch_script_rel"] = sbatch_rel
+        summary["sbatch_content_template"] = sbatch_template
         base["execution_rules"] = [
-            "M3 真实流程试点：只按本视图 pilot 参数跑既有 mm285k.R 流程，禁止自写替代 R/Python 流程脚本，禁止直接运行源脚本（参数不对）。",
-            f"第 1 步：按需调用 skill.read 读技能参考 bioinfo-executor/references/甲基化关键点.md，并用 fs.read 读源脚本头部核对参数（源脚本 {summary['source_script']}）。",
-            "第 2 步：用 workspace.write 写 sample_info.txt（表头 SentrixBarcode_A\\tSentrixPosition_A\\tSample_Name\\tSample_Group；可直接用 pilot.sample_rows_from_client_xlsx 的 12 行，不要编造分组）。",
-            f"第 3 步：调用 pipeline.snapshot（传空对象参数）生成 {summary['snapshot_relpath']}（框架已钉死 project_id={summary['project_id']} 与比较组，不允许模型改参数）。",
-            "第 4 步：用 workspace.write 在 workspace/shell/ 下写 sbatch 投递脚本（#SBATCH 建议 --partition=long --cpus-per-task=8 --mem=32G --time=04:00:00 --job-name=mm285k_lg_s12；正文 cd 到项目根并用写死的 Rscript 绝对路径跑快照脚本，不要用裸 Rscript）。",
-            "第 5 步：调用 job.submit 投递（框架自动查重，不会重复投递），拿到 job_id 后调用 job.wait 等终态（COMPLETED 且 exit_code=0）；不要手动反复 sbatch 或用 squeue 轮询烧轮数。",
-            "第 6 步：用 shell.run（wc -l / ls / head 等只读命令）核对 expected_artifacts 非空及行数；可选运行批准的 check_methylation.py（如 python3 <脚本绝对路径> --check 3.数据结果目录 或按该脚本 -h 参数，注意不要带重定向符号）。",
-            "shell.run 内严禁出现 >、<、|、;、&、反引号、$( 或 2>&1（重定向与比较符在 shell.run 里一律被词法拒绝）；查看日志用 tail/cat。",
+            "M3 真实流程试点：按下面固定步骤直接调用工具推进，少做重复目录探查；不要在思考里反复推演，直接发工具调用。",
+            "硬性工具边界：shell.run 只用于只读查看（ls/cat/head/tail/wc/grep），不支持 mkdir、rm、sbatch、Rscript --version 或重定向/管道；workspace.write 会自动创建父目录（含 workspace/shell/），绝对不需要 mkdir；写报告用 reports.write 且只传 content（不要传 path）。",
+            f"第 1 步（样本表，已完成则幂等跳过）：调用 workspace.write，参数 path=\"sample_info.txt\"，content 的表头为 SentrixBarcode_A<TAB>SentrixPosition_A<TAB>Sample_Name<TAB>Sample_Group，12 行直接按 pilot.sample_rows_from_client_xlsx 逐行拼 tab（也可先用 read 核对现有文件已正确）。",
+            f"第 2 步（快照，已完成会幂等复用）：调用 pipeline.snapshot，参数为 {{}}，生成 {summary['snapshot_relpath']}（project_id={summary['project_id']}，比较组已钉死）。",
+            f"第 3 步（写投递脚本）：调用 workspace.write，参数 path=\"{sbatch_rel}\"，content 原样使用本视图 pilot.sbatch_content_template 字符串（已通过载体校验，不要改动 Rscript 路径或脚本名）。",
+            f"第 4 步（投递作业）：调用 job.submit，参数为 {{\"script\": \"{sbatch_rel}\"}}；从返回文本或 data.job.job_id 拿到 job_id（框架已做 marker 与同名 job-name 查重，不会重复投递）。不要自己调 sbatch 命令。",
+            "第 5 步（等完工）：调用 job.wait，参数为 {\"job_id\": \"第4步拿到的job_id\"}。它会一直等到 SLURM 终态（正常约 30~40 分钟），返回 COMPLETED 且 exit_code=0 后才进入下一步；若仍在跑或返回超时提示，再次调用 job.wait 等同一个 job_id，绝不要重复 job.submit 换名重投。",
+            f"第 6 步（核对产物）：作业 COMPLETED 后，用 shell.run 执行只读命令核对产物行数，例如 wc -l {summary['out_root']}/T5224_vs_Young/DMP/DMPs.xls（一次只跑一条命令，不带管道、重定向或 > 号；也可用多个独立 shell.run 调用）。",
+            "第 7 步（写报告收尾）：必须调用一次 reports.write，只传 content（正文写清 job_id、project_id、三组比较、交付目录与核对到的关键文件行数）；写完报告且无后续工具调用即结束本轮执行。",
             "rawdata/ 是指向原项目的软链接：绝对禁止删除、移动、改名、覆盖 rawdata/ 下任何文件。",
-            "结束前必须用 reports.write 写本阶段报告（写清 job_id、快照参数、交付目录与关键结果行数），未写报告视为失败。",
         ]
     return base
 
